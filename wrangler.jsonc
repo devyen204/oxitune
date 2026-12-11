@@ -1,0 +1,6 @@
+// The landing page: static files only, no Worker code. Deploy: npx wrangler deploy
+{
+  "name": "oxitune-site",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./site" }
+}

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oxitune — trình nghe YouTube Music viết bằng Rust</title>
+<meta name="description" content="Native YouTube Music desktop player written in Rust. Tray playback, synced lyrics, SponsorBlock, personal recommendations. No Electron.">
+<link rel="canonical" href="https://oxitune.cv/">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<meta name="theme-color" content="#0e0d0c">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://oxitune.cv/">
+<meta property="og:title" content="Oxitune">
+<meta property="og:description" content="A native YouTube Music player, written in Rust.">
+<meta property="og:image" content="https://oxitune.cv/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="/"><img src="/mark.svg" alt="" width="28" height="28">Oxitune</a>
+  <nav>
+    <a href="#features"><span lang="vi">Tính năng</span><span lang="en">Features</span></a>
+    <a href="#install"><span lang="vi">Cài đặt</span><span lang="en">Install</span></a>
+    <a href="https://github.com/devyen204/oxitune">GitHub</a>
+    <button type="button" data-toggle-lang hidden></button>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <h1>
+      <span lang="vi">YouTube Music trên desktop,<br><em>không cần trình duyệt</em></span>
+      <span lang="en">YouTube Music on your desktop,<br><em>without the browser</em></span>
+    </h1>
+    <p>
+      <span lang="vi">Trình nghe nhạc mã nguồn mở viết bằng Rust. Không Electron, không web nhúng.</span>
+      <span lang="en">An open-source music player written in Rust. No Electron, no embedded web view.</span>
+    </p>
+    <p class="actions">
+      <a class="button primary" href="https://github.com/devyen204/oxitune/releases/latest">
+        <span lang="vi">Tải cho Windows / Linux</span><span lang="en">Download for Windows / Linux</span>
+      </a>
+      <a class="button" href="https://github.com/devyen204/oxitune">
+        <span lang="vi">Xem mã nguồn</span><span lang="en">View source</span>
+      </a>
+    </p>
+
+    <!-- A drawing of the player with made-up tracks, not a screenshot. -->
+    <div class="mock" aria-hidden="true">
+      <div class="side"><i></i><i></i><i></i></div>
+      <div class="shelf">
+        <b class="a"></b><b class="b"></b><b class="c"></b><b class="d"></b>
+      </div>
+      <div class="player">
+        <div class="seek"><span></span></div>
+        <div class="row">
+          <span class="play"></span>
+          <span class="cover"></span>
+          <span class="title"><strong>Rust &amp; Rain</strong><small>The Borrow Checkers</small></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2><span lang="vi">Có gì</span><span lang="en">What you get</span></h2>
+    <ul class="grid">
+      <li>
+        <h3><span lang="vi">Phát nền ở khay hệ thống</span><span lang="en">Plays from the tray</span></h3>
+        <p><span lang="vi">Đóng cửa sổ, nhạc vẫn chạy và tự chuyển bài. Video và ảnh bìa được giải phóng. (Windows)</span><span lang="en">Close the window and the music goes on; video and covers are released. (Windows)</span></p>
+      </li>
+      <li>
+        <h3><span lang="vi">Đề xuất theo thói quen</span><span lang="en">Learns your habits</span></h3>
+        <p><span lang="vi">Nghe lại, mix theo nghệ sĩ, radio xếp theo gu. Lịch sử chỉ nằm trên máy bạn.</span><span lang="en">Listen-again, artist mixes and radios ordered to your taste. History stays on your machine.</span></p>
+      </li>
+      <li>
+        <h3><span lang="vi">Lời bài hát đồng bộ</span><span lang="en">Synced lyrics</span></h3>
+        <p><span lang="vi">Lời chạy theo nhạc từ lrclib.net, kèm video của bài khi có.</span><span lang="en">Time-synced lyrics from lrclib.net, and the music video when there is one.</span></p>
+      </li>
+      <li>
+        <h3>SponsorBlock</h3>
+        <p><span lang="vi">Tự bỏ qua đoạn tài trợ và đoạn không phải nhạc.</span><span lang="en">Skips sponsor and non-music segments for you.</span></p>
+      </li>
+      <li>
+        <h3><span lang="vi">Chỉnh âm theo ý</span><span lang="en">Sound your way</span></h3>
+        <p><span lang="vi">EQ 10 băng tần, tốc độ 0.5–2×, hẹn giờ tắt, tải mp3.</span><span lang="en">10-band equalizer, 0.5–2× speed, sleep timer, mp3 download.</span></p>
+      </li>
+      <li>
+        <h3><span lang="vi">Tự cập nhật</span><span lang="en">Keeps itself current</span></h3>
+        <p><span lang="vi">Cập nhật app bằng một nút bấm; yt-dlp được giữ mới nhất ở chế độ nền.</span><span lang="en">One click updates the app; yt-dlp is kept current in the background.</span></p>
+      </li>
+    </ul>
+  </section>
+
+  <section id="install">
+    <h2><span lang="vi">Cài đặt</span><span lang="en">Install</span></h2>
+    <p>
+      <span lang="vi">Oxitune cần <strong>ffmpeg</strong>. Cài một lần, rồi tải Oxitune, giải nén và chạy.</span>
+      <span lang="en">Oxitune needs <strong>ffmpeg</strong>. Install it once, then download Oxitune, unpack and run.</span>
+    </p>
+    <ul class="commands">
+      <li><span>Windows</span><code>winget install Gyan.FFmpeg</code><button type="button" data-copy="winget install Gyan.FFmpeg" hidden><span lang="vi">Sao chép</span><span lang="en">Copy</span></button></li>
+      <li><span>Debian / Ubuntu</span><code>sudo apt install ffmpeg</code><button type="button" data-copy="sudo apt install ffmpeg" hidden><span lang="vi">Sao chép</span><span lang="en">Copy</span></button></li>
+      <li><span>Fedora</span><code>sudo dnf install ffmpeg-free</code><button type="button" data-copy="sudo dnf install ffmpeg-free" hidden><span lang="vi">Sao chép</span><span lang="en">Copy</span></button></li>
+      <li><span>Arch</span><code>sudo pacman -S ffmpeg</code><button type="button" data-copy="sudo pacman -S ffmpeg" hidden><span lang="vi">Sao chép</span><span lang="en">Copy</span></button></li>
+    </ul>
+    <p class="note">
+      <span lang="vi">Bản phát hành chưa được ký số, nên Windows có thể hiện cảnh báo SmartScreen. Bản Linux còn đang thử nghiệm.</span>
+      <span lang="en">Releases are not code-signed yet, so Windows may show a SmartScreen warning. The Linux build is experimental.</span>
+    </p>
+  </section>
+</main>
+
+<footer>
+  <p>
+    <span lang="vi">Dự án không chính thức, không liên kết với Google hay YouTube. "YouTube" và "YouTube Music" là nhãn hiệu của chủ sở hữu.</span>
+    <span lang="en">Unofficial project, not affiliated with Google or YouTube. "YouTube" and "YouTube Music" are trademarks of their owner.</span>
+  </p>
+  <p>MIT · <a href="https://github.com/devyen204/oxitune">GitHub</a></p>
+</footer>
+</body>
+</html>
