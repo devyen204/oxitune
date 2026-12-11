@@ -27,3 +27,15 @@ if (navigator.clipboard) {
     });
   }
 }
+
+// The page offers Windows by default; point other systems at their build.
+if (navigator.userAgent.includes("Linux") && !navigator.userAgent.includes("Android")) {
+  for (const link of document.querySelectorAll("[data-download]")) {
+    link.href = link.href.replace("oxitune-windows-x64.exe", "oxitune-linux-x64");
+    link.querySelector(".os")?.remove();
+    for (const label of link.querySelectorAll("[data-download-label] span")) {
+      label.textContent = label.textContent.replace("Windows", "Linux");
+    }
+  }
+  for (const file of document.querySelectorAll("[data-download-file]")) file.textContent = "x64";
+}
