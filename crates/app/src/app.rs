@@ -2593,9 +2593,9 @@ impl App {
                     eq_changed = true;
                     eq_apply = true;
                 }
-                for band in 0..EQ_BANDS {
+                for (band, frequency) in EQ_FREQUENCIES.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.monospace(format!("{:>5} Hz", EQ_FREQUENCIES[band] as u32));
+                        ui.monospace(format!("{:>5} Hz", *frequency as u32));
                         let response = ui.add(
                             egui::Slider::new(&mut self.settings.eq_gains[band], -12.0..=12.0)
                                 .suffix(" dB"),
