@@ -16,6 +16,12 @@ use serde_json::Value;
 /// features are gated on recent ones, so bump it when requests regress.
 const CLIENT_VERSION: &str = "1.20261206.14.00";
 
+/// `yt-dlp` options, tried in order. Without a JavaScript runtime it asks
+/// YouTube as a client whose URLs play as they are; with one (Deno), it picks a
+/// TV client whose URLs YouTube often answers with 403. The second entry is the
+/// way out should the first stop working.
+const CLIENTS: [&[&str]; 2] = [&["--no-js-runtimes"], &[]];
+
 #[derive(Debug, thiserror::Error)]
 pub enum YtError {
     #[error("yt-dlp is not installed or not on PATH")]
@@ -265,14 +271,16 @@ impl YtMusic {
 
     /// Audio URL plus, when the track has a real video stream, the matching
     /// video-only DASH URL, and the duration yt-dlp reports. One call resolves
-    /// everything so playback and the seek bar never disagree.
+    /// everything so playback and the seek bar never disagree. URLs YouTube
+    /// refuses to serve are not handed out.
     pub fn stream_urls(&self, track: &Track, with_video: bool) -> Result<StreamUrls, YtError> {
         let format = if with_video {
             "bv*[height<=720]+ba/b[height<=720]/best"
         } else {
             "bestaudio/best"
         };
-        let output = self.run(&[
+        let url = track.watch_url();
+        let args = [
             "--no-playlist",
             "--no-warnings",
             "-g",
@@ -280,10 +288,33 @@ impl YtMusic {
             "%(duration)s",
             "-f",
             format,
-            &track.watch_url(),
-        ])?;
-        parse_stream_urls(&String::from_utf8_lossy(&output), with_video)
-            .ok_or_else(|| YtError::NoAudio(track.id.clone()))
+            &url,
+        ];
+        self.with_fallback(&args, |output| {
+            let urls = parse_stream_urls(&String::from_utf8_lossy(&output), with_video)
+                .ok_or_else(|| YtError::NoAudio(track.id.clone()))?;
+            check_served(&urls.audio)?;
+            Ok(urls)
+        })
+    }
+
+    /// Run `yt-dlp` with each of [`CLIENTS`] until one gives a usable answer.
+    fn with_fallback<T>(
+        &self,
+        args: &[&str],
+        accept: impl Fn(Vec<u8>) -> Result<T, YtError>,
+    ) -> Result<T, YtError> {
+        let mut failure = None;
+        for client in CLIENTS {
+            match self.run(&[client, args].concat()).and_then(&accept) {
+                Ok(found) => return Ok(found),
+                Err(YtError::NotInstalled) => return Err(YtError::NotInstalled),
+                // The first answer says what is wrong; later ones are the
+                // fallback failing too.
+                Err(err) => failure = failure.or(Some(err)),
+            }
+        }
+        Err(failure.expect("there is at least one client"))
     }
 
     /// Audio URL plus the duration yt-dlp reports for the track, in seconds.
@@ -331,15 +362,15 @@ impl YtMusic {
         ];
         args.extend_from_slice(extra_args);
         args.push(&watch_url);
-        let output = self.run(&args)?;
-
-        String::from_utf8_lossy(&output)
-            .lines()
-            .last()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| YtError::NoAudio(track.id.clone()))
+        self.with_fallback(&args, |output| {
+            String::from_utf8_lossy(&output)
+                .lines()
+                .last()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| YtError::NoAudio(track.id.clone()))
+        })
     }
 
     /// Look up lyrics on lrclib.net. `Ok(None)` means "not found".
@@ -414,6 +445,17 @@ impl YtMusic {
             ));
         }
         Ok(output.stdout)
+    }
+}
+
+/// Fails when the server refuses `url`, as it would refuse the player.
+fn check_served(url: &str) -> Result<(), YtError> {
+    match ureq::get(url).header("Range", "bytes=0-1").call() {
+        Err(ureq::Error::StatusCode(code)) => Err(YtError::Http(format!(
+            "YouTube refused the stream ({code})"
+        ))),
+        // Anything else is for the player, which reconnects on its own.
+        _ => Ok(()),
     }
 }
 

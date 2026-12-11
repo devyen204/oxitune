@@ -96,22 +96,18 @@ fn probe(program: &Path, flag: &str) -> Option<String> {
 pub enum Tool {
     /// Decodes all audio and video.
     Ffmpeg,
-    /// The JavaScript runtime `yt-dlp` needs to read YouTube.
-    Deno,
 }
 
 impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Ffmpeg => "ffmpeg",
-            Self::Deno => "deno",
         }
     }
 
     pub fn guide(self) -> &'static str {
         match self {
             Self::Ffmpeg => "https://ffmpeg.org/download.html",
-            Self::Deno => "https://docs.deno.com/runtime/getting_started/installation/",
         }
     }
 
@@ -133,7 +129,7 @@ pub fn missing(dir: Option<&Path>) -> Vec<Tool> {
         dir.is_some_and(|dir| probe(&dir.join(name), flag).is_some())
             || probe(Path::new(tool.name()), flag).is_some()
     };
-    [(Tool::Ffmpeg, "-version"), (Tool::Deno, "--version")]
+    [(Tool::Ffmpeg, "-version")]
         .into_iter()
         .filter(|(tool, flag)| !found(*tool, flag))
         .map(|(tool, _)| tool)
@@ -153,16 +149,12 @@ fn install_command(tool: Tool, os: &str, os_release: &str) -> Option<&'static st
     let is = |names: &[&str]| family.iter().any(|id| names.contains(id));
     match (os, tool) {
         ("windows", Tool::Ffmpeg) => Some("winget install Gyan.FFmpeg"),
-        ("windows", Tool::Deno) => Some("winget install DenoLand.Deno"),
         ("macos", Tool::Ffmpeg) => Some("brew install ffmpeg"),
-        ("macos", Tool::Deno) => Some("brew install deno"),
         ("linux", Tool::Ffmpeg) if is(&["debian", "ubuntu"]) => Some("sudo apt install ffmpeg"),
         // Fedora ships its own build under this name.
         ("linux", Tool::Ffmpeg) if is(&["fedora", "rhel"]) => Some("sudo dnf install ffmpeg-free"),
         ("linux", Tool::Ffmpeg) if is(&["arch"]) => Some("sudo pacman -S ffmpeg"),
         ("linux", Tool::Ffmpeg) if is(&["suse", "opensuse"]) => Some("sudo zypper install ffmpeg"),
-        ("linux", Tool::Deno) if is(&["arch"]) => Some("sudo pacman -S deno"),
-        // Elsewhere Deno is not packaged; the guide is the honest answer.
         _ => None,
     }
 }
@@ -224,11 +216,6 @@ mod tests {
             command(Tool::Ffmpeg, "linux", "ID=fedora"),
             Some("sudo dnf install ffmpeg-free")
         );
-        assert_eq!(
-            command(Tool::Deno, "linux", "ID=manjaro\nID_LIKE=arch"),
-            Some("sudo pacman -S deno")
-        );
-        assert_eq!(command(Tool::Deno, "linux", "ID=debian"), None);
         assert_eq!(command(Tool::Ffmpeg, "linux", "ID=nixos"), None);
     }
 

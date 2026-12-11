@@ -163,6 +163,8 @@ pub struct App {
     /// Set after one recovery attempt for a dropped stream, so a broken
     /// connection can never loop forever.
     stream_retried: bool,
+    /// Tracks in a row that ended the moment they started.
+    failed_in_a_row: u8,
     seek_seconds: f32,
     downloading: Option<String>,
     download_dir_text: String,
@@ -300,6 +302,7 @@ impl App {
             view_forward: Vec::new(),
             finished_handled: true,
             stream_retried: false,
+            failed_in_a_row: 0,
             seek_seconds: 0.0,
             downloading: None,
             download_dir_text,
@@ -468,11 +471,6 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let why = match tool {
                     Tool::Ffmpeg => tr(lang, "needed to play anything", "cần để phát nhạc"),
-                    Tool::Deno => tr(
-                        lang,
-                        "needed by yt-dlp to read YouTube",
-                        "yt-dlp cần để đọc YouTube",
-                    ),
                 };
                 let missing = tr(lang, "Missing", "Thiếu");
                 ui.label(
@@ -1398,6 +1396,24 @@ impl App {
             }
         }
 
+        let died = position < Duration::from_secs(3)
+            && self
+                .now_playing
+                .as_ref()
+                .is_some_and(|track| track.duration.is_none_or(|secs| secs > 10));
+        self.failed_in_a_row = if died { self.failed_in_a_row + 1 } else { 0 };
+        if self.failed_in_a_row >= 3 {
+            // Skipping on would only run through the whole queue.
+            self.failed_in_a_row = 0;
+            self.status = tr(
+                self.settings.language,
+                "Three tracks in a row would not play. Check the connection or try later.",
+                "3 bài liên tiếp không phát được. Kiểm tra mạng hoặc thử lại sau.",
+            )
+            .to_owned();
+            self.check_tools();
+            return;
+        }
         self.advance_next();
     }
 

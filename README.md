@@ -18,8 +18,8 @@ The name joins *oxide* (Rust) and *tune*.
 ## Requirements
 
 - Rust 1.88+
-- `ffmpeg` (decodes audio and video) and [`deno`](https://deno.com) (yt-dlp
-  needs it for YouTube); Oxitune says what is missing and how to install it
+- `ffmpeg` (decodes audio and video); Oxitune says when it is missing and how
+  to install it
 - `yt-dlp` is downloaded and kept up to date by Oxitune itself (can be switched
   off, then the one on `PATH` is used)
 - An audio output device
