@@ -1,0 +1,17 @@
+[package]
+name = "oxitune-player"
+description = "Audio playback engine for Oxitune"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+oxitune-core.workspace = true
+rodio = "0.20"
+thiserror.workspace = true

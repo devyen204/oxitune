@@ -1,0 +1,39 @@
+[package]
+name = "oxitune-app"
+description = "Oxitune desktop player (egui frontend)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+oxitune-core.workspace = true
+oxitune-ytmusic.workspace = true
+oxitune-player.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.32.3", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+egui_extras = { version = "0.32.3", features = ["all_loaders"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+dirs = "7.0.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[[bin]]
+name = "oxitune"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+souvlaki = "0.9"
+
+[target."cfg(windows)".dependencies]
+tray-icon = "0.24.2"
+winsafe = { version = "0.0.24", features = ["shell", "user", "ole"] }

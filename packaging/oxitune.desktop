@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Oxitune
+GenericName=Music Player
+Comment=Native YouTube Music player
+Exec=oxitune
+Icon=oxitune
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;youtube;
+StartupWMClass=oxitune

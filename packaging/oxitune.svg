@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Oxitune mark</title>
+  <g fill="#F2682A">
+    <path fill-rule="evenodd" d="M512 110a402 402 0 1 1 0 804 402 402 0 0 1 0-804Zm0 104a298 298 0 1 0 0 596 298 298 0 0 0 0-596Z"/>
+    <path d="M342 468h88v344h-88zM468 350h88v462h-88zM594 500h88v312h-88z"/>
+  </g>
+</svg>
