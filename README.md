@@ -1,41 +1,51 @@
 <p align="center"><img src="brand/banner.png" alt="Oxitune" width="720"></p>
 
-# Oxitune
+<h3 align="center">Close the browser. Keep the music.</h3>
 
-**[oxitune.cv](https://oxitune.cv)**
+<p align="center">
+A lightweight YouTube Music player for Windows and Linux, written in Rust.<br>
+About <b>90 MB of memory</b> while it plays from the tray, against about <b>735 MB</b> for one YouTube Music tab in Chrome.
+</p>
 
-A native YouTube Music desktop player written in Rust. No Electron and no
-embedded browser: the UI is drawn with [`egui`](https://github.com/emilk/egui),
-audio plays through [`rodio`](https://github.com/RustAudio/rodio), and streams
-are resolved with [`yt-dlp`](https://github.com/yt-dlp/yt-dlp).
+<p align="center">
+<a href="https://github.com/devyen204/oxitune/releases/latest/download/oxitune-windows-x64.exe"><b>Download for Windows</b></a>
+&nbsp;·&nbsp;
+<a href="https://github.com/devyen204/oxitune/releases/latest">All releases (Linux too)</a>
+&nbsp;·&nbsp;
+<a href="https://oxitune.cv">oxitune.cv</a>
+</p>
 
-The name joins *oxide* (Rust) and *tune*.
+<p align="center">
+<a href="https://github.com/devyen204/oxitune/actions/workflows/ci.yml"><img src="https://github.com/devyen204/oxitune/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
+</p>
 
-[![CI](https://github.com/devyen204/oxitune/actions/workflows/ci.yml/badge.svg)](https://github.com/devyen204/oxitune/actions/workflows/ci.yml)
+<p align="center"><img src="site/app-home.webp" alt="Oxitune home screen" width="820"></p>
 
-*Giao diện có tiếng Việt (mặc định) và tiếng Anh.*
+## Why Oxitune
 
-## Requirements
+- **No Electron, no browser inside.** Native UI drawn with [`egui`](https://github.com/emilk/egui), audio through [`rodio`](https://github.com/RustAudio/rodio).
+- **Plays in the tray.** Close the window and the music keeps going (Windows).
+- **Learns your taste.** Listen-again shelves, artist mixes and radios ordered by your habits. The history never leaves your machine.
+- **Sing along.** Time-synced lyrics from lrclib.net, the music video when there is one.
+- **Skips the filler.** SponsorBlock, a 10-band EQ, playback speed and a sleep timer.
+- **No account, no telemetry.** Nothing to sign in to.
 
-- Rust 1.88+
-- `ffmpeg` (decodes audio and video); Oxitune says when it is missing and how
-  to install it
-- `yt-dlp` is downloaded and kept up to date by Oxitune itself (can be switched
-  off, then the one on `PATH` is used)
-- An audio output device
+*Giao diện có tiếng Việt (mặc định) và tiếng Anh.* The name joins *oxide* (Rust) and *tune*.
 
-On Debian/Ubuntu the build also needs `libasound2-dev` and the usual
-X11/Wayland development headers (`libxkbcommon-dev`, `libx11-dev`,
-`libxcb1-dev`, `libxcb-render0-dev`, `libxcb-shape0-dev`,
-`libxcb-xfixes0-dev`, `libwayland-dev`, `libgl1-mesa-dev`).
+<details>
+<summary>How the memory numbers were measured</summary>
 
-## Run
+Five minutes of minimised playback on one Windows 11 machine, all child processes
+counted (private memory). Oxitune ranged 60–144 MB, Chrome 724–758 MB. Chrome had a
+fresh profile, no extensions, signed out. Not measured over hours; yours will differ.
+</details>
 
-```bash
-cargo run -p oxitune-app --release
-```
+| Lyrics | Search | Equalizer |
+| --- | --- | --- |
+| <img src="site/app-lyrics.webp" alt="Synced lyrics" width="260"> | <img src="site/app-search.webp" alt="Search" width="260"> | <img src="site/app-eq.webp" alt="10-band equalizer" width="260"> |
 
-## What works
+## All features
 
 - Personal home shelves from your own listening history (listen again, your
   usual at this hour, artist mixes, discovery) and radios reordered to your
@@ -88,7 +98,29 @@ cargo run -p oxitune-app --release
 | `Esc` | Back |
 | `Ctrl+F` | Focus search |
 
-## Install (Linux)
+## Build from source
+
+### Requirements
+
+- Rust 1.88+
+- `ffmpeg` (decodes audio and video); Oxitune says when it is missing and how
+  to install it
+- `yt-dlp` is downloaded and kept up to date by Oxitune itself (can be switched
+  off, then the one on `PATH` is used)
+- An audio output device
+
+On Debian/Ubuntu the build also needs `libasound2-dev` and the usual
+X11/Wayland development headers (`libxkbcommon-dev`, `libx11-dev`,
+`libxcb1-dev`, `libxcb-render0-dev`, `libxcb-shape0-dev`,
+`libxcb-xfixes0-dev`, `libwayland-dev`, `libgl1-mesa-dev`).
+
+### Run
+
+```bash
+cargo run -p oxitune-app --release
+```
+
+### Install (Linux)
 
 ```bash
 cargo build --release -p oxitune-app
