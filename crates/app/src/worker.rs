@@ -9,6 +9,8 @@ use std::{
 use oxitune_core::{SkipSegments, Track};
 use oxitune_ytmusic::{LyricsResponse, YtMusic};
 
+use crate::update::{self, Release};
+
 pub enum Command {
     Search {
         query: String,
@@ -36,6 +38,11 @@ pub enum Command {
     ImportPlaylist(String),
     /// Shelves for the Home view.
     FetchHome,
+    CheckUpdate {
+        /// Asked for by the user, who then wants to hear the answer.
+        manual: bool,
+    },
+    InstallUpdate(Release),
     Discover(Vec<Track>),
 }
 
@@ -74,6 +81,12 @@ pub enum Event {
     PlaylistImported(Result<Vec<Track>, String>),
     /// Radio picks around the seeds, mixed one seed at a time.
     DiscoverReady(Vec<Track>),
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<Release>, String>,
+    },
+    /// The executable was replaced; restart from this path.
+    UpdateInstalled(Result<PathBuf, String>),
     HomeReady(Result<Vec<oxitune_ytmusic::HomeShelf>, String>),
 }
 
@@ -180,6 +193,13 @@ impl Worker {
                                         .cloned()
                                         .collect(),
                                 )
+                            }
+                            Command::CheckUpdate { manual } => Event::UpdateChecked {
+                                manual,
+                                result: update::check(),
+                            },
+                            Command::InstallUpdate(release) => {
+                                Event::UpdateInstalled(update::install(&release))
                             }
                             Command::FetchHome => {
                                 Event::HomeReady(ytmusic.home().map_err(|err| err.to_string()))

@@ -52,9 +52,12 @@ jobs:
           cd dist
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp ../target/release/oxitune.exe "$name/"
+            # The bare executable is what the built-in updater downloads.
+            cp ../target/release/oxitune.exe oxitune-windows-x64.exe
             7z a "$name.zip" "$name"
           else
             cp ../target/release/oxitune "$name/"
+            cp ../target/release/oxitune oxitune-linux-x64
             cp ../packaging/oxitune.desktop ../packaging/oxitune.svg "$name/"
             tar -czf "$name.tar.gz" "$name"
           fi
@@ -65,6 +68,8 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/oxitune-windows-x64.exe
+            dist/oxitune-linux-x64
           if-no-files-found: error
 
   publish:

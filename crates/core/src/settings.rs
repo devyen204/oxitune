@@ -41,6 +41,9 @@ pub struct Settings {
     /// Remember what was played, to personalise the home page and radios.
     #[serde(default = "enabled_by_default")]
     pub history_enabled: bool,
+    /// Ask GitHub for a newer release now and then.
+    #[serde(default = "enabled_by_default")]
+    pub check_updates: bool,
     /// Append similar songs when the queue ends.
     pub autoplay: bool,
     /// Shuffle is applied when toggled; the resulting order is kept.
@@ -71,6 +74,7 @@ impl Default for Settings {
             lyrics_enabled: true,
             video_enabled: true,
             history_enabled: true,
+            check_updates: true,
             autoplay: true,
             shuffle: false,
             download_dir: None,

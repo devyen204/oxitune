@@ -21,6 +21,7 @@ use crate::{
     mpris::{Mpris, MprisCommand, Playback},
     personal::Habits,
     theme,
+    update::{self, Release},
     worker::{Command, Event, Worker, default_download_dir},
 };
 
@@ -125,6 +126,10 @@ pub struct App {
     /// The window lost focus since it went to the tray.
     left_foreground: bool,
     quitting: bool,
+    /// A newer release, offered in the top bar.
+    update: Option<Release>,
+    updating: bool,
+    update_checked_at: Instant,
     /// Shelves built from the listening history, shown above YouTube's.
     personal: Vec<HomeShelf>,
     home_loading: bool,
@@ -269,6 +274,9 @@ impl App {
             background: false,
             left_foreground: false,
             quitting: false,
+            update: None,
+            updating: false,
+            update_checked_at: Instant::now(),
             home_loading: true,
             home_error: None,
             related_loading: false,
@@ -310,6 +318,7 @@ impl App {
             video_texture: None,
         };
         app.refresh_personal(true);
+        app.check_updates(false);
         #[cfg(windows)]
         app.create_tray(&tray_context);
         app
@@ -390,6 +399,25 @@ impl App {
         {
             let position = self.player.as_ref().and_then(Player::position);
             self.start_video(position.unwrap_or_default());
+        }
+    }
+
+    fn check_updates(&mut self, manual: bool) {
+        if manual || self.settings.check_updates {
+            self.update_checked_at = Instant::now();
+            self.worker.send(Command::CheckUpdate { manual });
+        }
+    }
+
+    fn install_update(&mut self) {
+        if let Some(release) = self.update.clone() {
+            self.updating = true;
+            self.status = format!(
+                "{} {}…",
+                tr(self.settings.language, "Updating to", "Đang cập nhật lên"),
+                release.version
+            );
+            self.worker.send(Command::InstallUpdate(release));
         }
     }
 
@@ -1098,6 +1126,43 @@ impl App {
                         }
                     }
                 }
+                Event::UpdateChecked { manual, result } => {
+                    let lang = self.settings.language;
+                    match result {
+                        Ok(Some(release)) => self.update = Some(release),
+                        Ok(None) if manual => {
+                            self.status = tr(
+                                lang,
+                                "You have the latest version",
+                                "Bạn đang dùng bản mới nhất",
+                            )
+                            .to_owned();
+                        }
+                        Err(err) if manual => {
+                            self.status = format!(
+                                "{}: {err}",
+                                tr(lang, "Update check failed", "Không kiểm tra được bản mới")
+                            );
+                        }
+                        // Being offline at startup is not worth a message.
+                        Ok(None) | Err(_) => {}
+                    }
+                }
+                Event::UpdateInstalled(result) => {
+                    self.updating = false;
+                    match result.and_then(|exe| update::restart(&exe).map_err(|e| e.to_string())) {
+                        Ok(()) => {
+                            self.quitting = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => {
+                            self.status = format!(
+                                "{}: {err}",
+                                tr(self.settings.language, "Update failed", "Cập nhật thất bại")
+                            );
+                        }
+                    }
+                }
                 Event::DiscoverReady(tracks) => {
                     self.habits.discover = tracks;
                     self.refresh_personal(false);
@@ -1558,6 +1623,21 @@ impl App {
                     .clicked()
                 {
                     self.show_settings = !self.show_settings;
+                }
+                if self.updating {
+                    ui.spinner();
+                } else if let Some(release) = &self.update {
+                    let label = format!("⬇ {} {}", tr(lang, "Update", "Cập nhật"), release.version);
+                    let button = egui::Button::new(egui::RichText::new(label).color(theme::BG))
+                        .fill(theme::ACCENT);
+                    let tip = tr(
+                        lang,
+                        "Download, then restart Oxitune",
+                        "Tải về rồi mở lại Oxitune",
+                    );
+                    if ui.add(button).on_hover_text(tip).clicked() {
+                        self.install_update();
+                    }
                 }
             });
         });
@@ -2540,6 +2620,8 @@ impl App {
         let mut sponsorblock_toggled_on = false;
         let mut language_changed = false;
         let mut history_changed = false;
+        let mut check_now = false;
+        let mut updates_toggled = false;
 
         egui::Window::new(format!(
             "{} · Oxitune {}",
@@ -2686,6 +2768,20 @@ impl App {
             }
 
             ui.separator();
+            updates_toggled = ui
+                .checkbox(
+                    &mut self.settings.check_updates,
+                    tr(lang, "Check for updates", "Tự kiểm tra bản mới"),
+                )
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label(concat!("Oxitune ", env!("CARGO_PKG_VERSION")));
+                if ui.button(tr(lang, "Check now", "Kiểm tra ngay")).clicked() {
+                    check_now = true;
+                }
+            });
+
+            ui.separator();
             ui.label(tr(lang, "Download folder", "Thư mục tải về"));
             ui.horizontal(|ui| {
                 let response = ui.add(
@@ -2734,6 +2830,12 @@ impl App {
             if !self.settings.history_enabled {
                 self.habits.discard();
             }
+        }
+        if check_now {
+            self.check_updates(true);
+        }
+        if updates_toggled {
+            self.save_settings();
         }
         if history_changed || language_changed {
             self.refresh_personal(false);
@@ -2786,6 +2888,10 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events(ctx);
         self.handle_desktop(ctx);
+        // The app can sit in the tray for days.
+        if self.update_checked_at.elapsed() > Duration::from_secs(24 * 3600) {
+            self.check_updates(false);
+        }
         self.handle_mpris();
         let audible = self.player.as_ref().is_some_and(|player| {
             player.has_track() && !player.is_finished() && !player.is_paused()

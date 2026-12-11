@@ -4,6 +4,7 @@ mod i18n;
 mod mpris;
 mod personal;
 mod theme;
+mod update;
 mod worker;
 
 use std::path::PathBuf;
@@ -34,10 +35,12 @@ fn install_panic_hook() {
 
 fn main() -> eframe::Result<()> {
     // Launching again only brings the running window forward.
-    let Some(instance) = desktop::claim() else {
+    let restarted = std::env::args().any(|arg| arg == update::RESTARTED);
+    let Some(instance) = desktop::claim(restarted) else {
         return Ok(());
     };
     install_panic_hook();
+    update::remove_leftover();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

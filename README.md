@@ -101,7 +101,8 @@ install -Dm644 packaging/oxitune.svg ~/.local/share/icons/hicolor/scalable/apps/
   plain JSON files in your config directory; history can be switched off or
   cleared in Settings.
 - Network requests go to YouTube (home, search, radios, streams, covers),
-  lrclib.net (lyrics) and SponsorBlock.
+  lrclib.net (lyrics), SponsorBlock, and GitHub to check for a new release (can be
+  switched off).
 - A loopback port (127.0.0.1:47632) keeps a single instance running.
 
 ## Layout

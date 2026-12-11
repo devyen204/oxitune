@@ -29,8 +29,15 @@ const REPLY: &[u8] = b"oxitune ok\n";
 
 /// `None`: Oxitune already runs and has been asked to show itself. The
 /// listener is missing when some other program holds the port; the app then
-/// starts without the single-instance guard.
-pub fn claim() -> Option<Option<TcpListener>> {
+/// starts without the single-instance guard. After an update (`restarted`) the
+/// outgoing instance is given a few seconds to let go first.
+pub fn claim(restarted: bool) -> Option<Option<TcpListener>> {
+    for _ in 0..if restarted { 50 } else { 0 } {
+        if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
+            return Some(Some(listener));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
     match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
         Ok(listener) => Some(Some(listener)),
         Err(_) if ask_to_show(PORT) => None,
