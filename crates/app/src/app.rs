@@ -2190,12 +2190,36 @@ impl App {
             .show(ui, |ui| {
                 for shelf in self.personal.iter().chain(&self.home) {
                     ui.add_space(14.0);
-                    ui.label(theme::heading(&shelf.title));
+                    // Arrows, not a scroll bar: egui pins the bar of a shelf
+                    // that is only partly in view to the bottom of the page.
+                    let mut page = 0.0;
+                    ui.horizontal(|ui| {
+                        ui.label(theme::heading(&shelf.title));
+                        let width = ui.max_rect().width();
+                        let cards = shelf.items.len() as f32 * (CARD_W + 20.0) - 20.0;
+                        if cards <= width {
+                            return;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let next = tr(lang, "Next", "Xem tiếp");
+                            if theme::icon_button(ui, "→", false, next).clicked() {
+                                page = -width;
+                            }
+                            let back = tr(lang, "Back", "Quay lại");
+                            if theme::icon_button(ui, "←", false, back).clicked() {
+                                page = width;
+                            }
+                        });
+                    });
                     ui.add_space(4.0);
                     // YouTube-style horizontal carousel for each shelf.
                     egui::ScrollArea::horizontal()
                         .id_salt(format!("shelf-{}", shelf.title))
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
+                            if page != 0.0 {
+                                ui.scroll_with_delta(egui::vec2(page, 0.0));
+                            }
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 20.0;
                                 for item in &shelf.items {
