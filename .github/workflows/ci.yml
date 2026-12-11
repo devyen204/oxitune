@@ -1,9 +1,28 @@
 name: CI
 
+# Changes that cannot affect the build (docs and the landing page)
+# do not start a build.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "site/**"
+      - "LICENSE"
+      - "wrangler.jsonc"
+      - ".github/ISSUE_TEMPLATE/**"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "site/**"
+      - "LICENSE"
+      - "wrangler.jsonc"
+      - ".github/ISSUE_TEMPLATE/**"
+
+# A newer push to the same pull request cancels its older run; main keeps every run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
