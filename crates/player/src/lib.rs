@@ -11,7 +11,7 @@
 use std::{
     io::Read,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc::{Receiver, TryRecvError, sync_channel},
     thread,
     time::Duration,
@@ -188,7 +188,7 @@ impl Player {
         network: bool,
     ) -> Result<(), PlayerError> {
         self.stop();
-        let mut command = Command::new("ffmpeg");
+        let mut command = oxitune_tools::command("ffmpeg");
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
         if network {
             command.args([

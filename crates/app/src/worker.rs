@@ -3,10 +3,12 @@
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
+    sync::{Arc, RwLock},
     thread,
 };
 
 use oxitune_core::{SkipSegments, Track};
+use oxitune_tools::{Tool, ytdlp};
 use oxitune_ytmusic::{LyricsResponse, YtMusic};
 
 use crate::update::{self, Release};
@@ -43,6 +45,10 @@ pub enum Command {
         manual: bool,
     },
     InstallUpdate(Release),
+    /// Look for missing programs and, when asked, bring yt-dlp up to date.
+    CheckTools {
+        update: bool,
+    },
     Discover(Vec<Track>),
 }
 
@@ -87,6 +93,12 @@ pub enum Event {
     },
     /// The executable was replaced; restart from this path.
     UpdateInstalled(Result<PathBuf, String>),
+    ToolsChecked {
+        missing: Vec<Tool>,
+        yt_dlp: Option<String>,
+        /// The version just installed, or why that failed.
+        updated: Result<Option<String>, String>,
+    },
     HomeReady(Result<Vec<oxitune_ytmusic::HomeShelf>, String>),
 }
 
@@ -97,21 +109,40 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn spawn(yt_dlp: PathBuf, bin_dir: Option<PathBuf>, cache_dir: PathBuf) -> Self {
+    /// `app_dir` holds programs shipped beside the app; `tools_dir` is where
+    /// the managed `yt-dlp` lives.
+    pub fn spawn(app_dir: Option<PathBuf>, tools_dir: PathBuf, cache_dir: PathBuf) -> Self {
         let (command_tx, command_rx) = mpsc::channel::<Command>();
         let (event_tx, event_rx) = mpsc::channel::<Event>();
+
+        // Nothing is running yet, so superseded versions can go.
+        ytdlp::prune(&tools_dir);
+        // A first guess without starting any program; `CheckTools` refines it.
+        let name = format!("yt-dlp{}", std::env::consts::EXE_SUFFIX);
+        let yt_dlp = Arc::new(RwLock::new(
+            ytdlp::managed(&tools_dir)
+                .map(|installed| installed.path)
+                .or_else(|| {
+                    let beside = app_dir.as_ref()?.join(&name);
+                    beside.is_file().then_some(beside)
+                })
+                .unwrap_or_else(|| PathBuf::from(name)),
+        ));
 
         thread::Builder::new()
             .name("ytmusic-worker".to_owned())
             .spawn(move || {
-                let ytmusic = match bin_dir {
-                    Some(dir) => YtMusic::new(yt_dlp).with_bin_dir(dir),
-                    None => YtMusic::new(yt_dlp),
-                };
                 // One thread per command: a slow yt-dlp lookup (prefetch,
                 // download) must not delay the track the user just clicked.
                 while let Ok(command) = command_rx.recv() {
-                    let ytmusic = ytmusic.clone();
+                    let mut ytmusic =
+                        YtMusic::new(yt_dlp.read().expect("yt-dlp path poisoned").clone());
+                    if let Some(dir) = &app_dir {
+                        ytmusic = ytmusic.with_bin_dir(dir);
+                    }
+                    let app_dir = app_dir.clone();
+                    let tools_dir = tools_dir.clone();
+                    let yt_dlp = yt_dlp.clone();
                     let cache_dir = cache_dir.clone();
                     let event_tx = event_tx.clone();
                     thread::spawn(move || {
@@ -200,6 +231,35 @@ impl Worker {
                             },
                             Command::InstallUpdate(release) => {
                                 Event::UpdateInstalled(update::install(&release))
+                            }
+                            Command::CheckTools { update } => {
+                                let app_dir = app_dir.as_deref();
+                                let missing = oxitune_tools::missing(app_dir);
+                                let mut current = ytdlp::newest(&tools_dir, app_dir);
+                                let use_now = |path: PathBuf| {
+                                    *yt_dlp.write().expect("yt-dlp path poisoned") = path;
+                                };
+                                if let Some(installed) = &current {
+                                    use_now(installed.path.clone());
+                                }
+                                let version = current.as_ref().map(|c| c.version.as_str());
+                                let updated = if update {
+                                    ytdlp::update(&tools_dir, version)
+                                } else {
+                                    Ok(None)
+                                };
+                                let updated = updated.map(|new| {
+                                    new.map(|installed| {
+                                        use_now(installed.path.clone());
+                                        current = Some(installed.clone());
+                                        installed.version
+                                    })
+                                });
+                                Event::ToolsChecked {
+                                    missing,
+                                    yt_dlp: current.map(|installed| installed.version),
+                                    updated,
+                                }
                             }
                             Command::FetchHome => {
                                 Event::HomeReady(ytmusic.home().map_err(|err| err.to_string()))

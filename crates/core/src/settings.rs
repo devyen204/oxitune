@@ -44,6 +44,11 @@ pub struct Settings {
     /// Ask GitHub for a newer release now and then.
     #[serde(default = "enabled_by_default")]
     pub check_updates: bool,
+    /// Where the window was last, so it opens there again.
+    pub window: Option<WindowPlacement>,
+    /// Keep a private copy of `yt-dlp` at its latest release.
+    #[serde(default = "enabled_by_default")]
+    pub update_yt_dlp: bool,
     /// Append similar songs when the queue ends.
     pub autoplay: bool,
     /// Shuffle is applied when toggled; the resulting order is kept.
@@ -58,6 +63,27 @@ pub struct Settings {
 /// Older config files predate video playback: keep it on for them.
 fn enabled_by_default() -> bool {
     true
+}
+
+/// Position of the window frame and size of its content, in UI points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl WindowPlacement {
+    /// A minimised window reports a sliver far off screen; that must never be
+    /// remembered, nor restored from a hand-edited file.
+    pub fn is_usable(&self) -> bool {
+        let finite = [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|value| value.is_finite() && value.abs() < 20_000.0);
+        finite && self.width >= 700.0 && self.height >= 460.0
+    }
 }
 
 impl Default for Settings {
@@ -75,6 +101,8 @@ impl Default for Settings {
             video_enabled: true,
             history_enabled: true,
             check_updates: true,
+            update_yt_dlp: true,
+            window: None,
             autoplay: true,
             shuffle: false,
             download_dir: None,
@@ -110,6 +138,32 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn never_remembers_a_minimised_window() {
+        let normal = WindowPlacement {
+            x: 120.0,
+            y: 90.0,
+            width: 950.0,
+            height: 650.0,
+            maximized: false,
+        };
+        assert!(normal.is_usable());
+        // What Windows reports for a minimised window.
+        let minimised = WindowPlacement {
+            x: -32_000.0,
+            y: -32_000.0,
+            ..normal
+        };
+        assert!(!minimised.is_usable());
+        assert!(
+            !WindowPlacement {
+                width: 80.0,
+                ..normal
+            }
+            .is_usable()
+        );
+    }
 
     #[test]
     fn defaults_are_sane() {

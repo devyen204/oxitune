@@ -8,11 +8,12 @@ use std::{
 use eframe::egui;
 use oxitune_core::{
     EQ_BANDS, Lang, Library, Lyrics, Playlist, Queue, RepeatMode, Settings, SkipSegments, Track,
-    format_duration, parse_lrc,
+    WindowPlacement, format_duration, parse_lrc,
 };
 use oxitune_player::{
     Player, PlayerError, VIDEO_HEIGHT, VIDEO_WIDTH, VideoStream, eq::EQ_FREQUENCIES,
 };
+use oxitune_tools::Tool;
 use oxitune_ytmusic::{HomeItem, HomeShelf, StreamUrls};
 
 use crate::{
@@ -52,25 +53,28 @@ const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
     ),
 ];
 
-/// `yt-dlp` next to the executable wins over the one on `PATH`.
-fn yt_dlp_setup() -> (PathBuf, Option<PathBuf>) {
-    let name = if cfg!(windows) {
-        "yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    };
-    let Some(dir) = std::env::current_exe()
+/// Where programs shipped beside the app would be.
+fn app_dir() -> Option<PathBuf> {
+    std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from))
-    else {
-        return (PathBuf::from(name), None);
-    };
-    let sidecar = dir.join(name);
-    if sidecar.is_file() {
-        (sidecar, Some(dir))
-    } else {
-        (PathBuf::from(name), None)
-    }
+}
+
+fn tools_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("oxitune")
+        .join("tools")
+        .join("yt-dlp")
+}
+
+/// The saved settings, or the defaults.
+pub fn load_settings() -> Settings {
+    std::fs::read_to_string(config_dir().join("settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+        .unwrap_or_default()
+        .sanitized()
 }
 
 fn cache_dir() -> PathBuf {
@@ -129,6 +133,11 @@ pub struct App {
     /// A newer release, offered in the top bar.
     update: Option<Release>,
     updating: bool,
+    /// Programs the user still has to install.
+    missing_tools: Vec<Tool>,
+    yt_dlp_version: Option<String>,
+    checking_tools: bool,
+    tools_checked_at: Instant,
     update_checked_at: Instant,
     /// Shelves built from the listening history, shown above YouTube's.
     personal: Vec<HomeShelf>,
@@ -199,11 +208,7 @@ impl App {
         let config_path = config_dir().join("settings.json");
         let library_path = config_dir().join("playlists.json");
 
-        let settings: Settings = std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
-            .unwrap_or_default()
-            .sanitized();
+        let settings = load_settings();
 
         let library: Library = std::fs::read_to_string(&library_path)
             .ok()
@@ -246,8 +251,7 @@ impl App {
         theme::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
-        let (yt_dlp, bin_dir) = yt_dlp_setup();
-        let worker = Worker::spawn(yt_dlp, bin_dir, cache_dir());
+        let worker = Worker::spawn(app_dir(), tools_dir(), cache_dir());
         worker.send(Command::FetchHome);
 
         let mut app = Self {
@@ -276,6 +280,10 @@ impl App {
             quitting: false,
             update: None,
             updating: false,
+            missing_tools: Vec::new(),
+            yt_dlp_version: None,
+            checking_tools: false,
+            tools_checked_at: Instant::now(),
             update_checked_at: Instant::now(),
             home_loading: true,
             home_error: None,
@@ -319,6 +327,7 @@ impl App {
         };
         app.refresh_personal(true);
         app.check_updates(false);
+        app.check_tools();
         #[cfg(windows)]
         app.create_tray(&tray_context);
         app
@@ -407,6 +416,90 @@ impl App {
             self.update_checked_at = Instant::now();
             self.worker.send(Command::CheckUpdate { manual });
         }
+    }
+
+    /// Note where the window is, while it is on screen as a normal window.
+    fn remember_window(&mut self, ctx: &egui::Context) {
+        let (outer, inner, maximized, minimized) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (
+                viewport.outer_rect,
+                viewport.inner_rect,
+                viewport.maximized == Some(true),
+                viewport.minimized == Some(true),
+            )
+        });
+        let (Some(outer), Some(inner), false) = (outer, inner, minimized) else {
+            return;
+        };
+        let mut seen = WindowPlacement {
+            x: outer.min.x,
+            y: outer.min.y,
+            width: inner.width(),
+            height: inner.height(),
+            maximized,
+        };
+        // Maximised, keep the size to go back to.
+        if let (true, Some(before)) = (maximized, self.settings.window) {
+            seen = WindowPlacement {
+                maximized,
+                ..before
+            };
+        }
+        if seen.is_usable() && self.settings.window != Some(seen) {
+            self.settings.window = Some(seen);
+            self.settings_dirty = true;
+        }
+    }
+
+    fn check_tools(&mut self) {
+        if !std::mem::replace(&mut self.checking_tools, true) {
+            self.tools_checked_at = Instant::now();
+            self.worker.send(Command::CheckTools {
+                update: self.settings.update_yt_dlp,
+            });
+        }
+    }
+
+    /// What is missing and how to get it, until it is installed.
+    fn missing_tools_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.language;
+        for tool in self.missing_tools.clone() {
+            ui.horizontal_wrapped(|ui| {
+                let why = match tool {
+                    Tool::Ffmpeg => tr(lang, "needed to play anything", "cần để phát nhạc"),
+                    Tool::Deno => tr(
+                        lang,
+                        "needed by yt-dlp to read YouTube",
+                        "yt-dlp cần để đọc YouTube",
+                    ),
+                };
+                let missing = tr(lang, "Missing", "Thiếu");
+                ui.label(
+                    egui::RichText::new(format!("⚠ {missing} {} — {why}.", tool.name()))
+                        .color(theme::ACCENT),
+                );
+                if let Some(command) = tool.install_command() {
+                    ui.code(command);
+                    if ui.button(tr(lang, "Copy", "Sao chép")).clicked() {
+                        ui.ctx().copy_text(command.to_owned());
+                    }
+                }
+                ui.hyperlink_to(tr(lang, "Guide", "Hướng dẫn"), tool.guide());
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.checking_tools {
+                ui.spinner();
+            } else if ui.button(tr(lang, "Check again", "Kiểm tra lại")).clicked() {
+                self.check_tools();
+            }
+            ui.label(theme::small(tr(
+                lang,
+                "Still missing after installing? Quit Oxitune completely and open it again.",
+                "Cài rồi vẫn báo thiếu? Thoát hẳn Oxitune rồi mở lại.",
+            )));
+        });
     }
 
     fn install_update(&mut self) {
@@ -1006,6 +1099,9 @@ impl App {
                     match result {
                         Ok(urls) => self.start_streaming(track, urls),
                         Err(err) => {
+                            if self.tools_checked_at.elapsed() > Duration::from_secs(3600) {
+                                self.check_tools();
+                            }
                             self.status = format!(
                                 "{} {}: {err}",
                                 tr(
@@ -1161,6 +1257,33 @@ impl App {
                                 tr(self.settings.language, "Update failed", "Cập nhật thất bại")
                             );
                         }
+                    }
+                }
+                Event::ToolsChecked {
+                    missing,
+                    yt_dlp,
+                    updated,
+                } => {
+                    self.checking_tools = false;
+                    self.missing_tools = missing;
+                    self.yt_dlp_version = yt_dlp;
+                    let lang = self.settings.language;
+                    match updated {
+                        Ok(Some(version)) => {
+                            self.status = format!(
+                                "{} {version}",
+                                tr(lang, "yt-dlp updated to", "Đã cập nhật yt-dlp lên")
+                            );
+                        }
+                        Ok(None) => {}
+                        // Playback goes on with the version there is.
+                        Err(err) if self.yt_dlp_version.is_none() => {
+                            self.status = format!(
+                                "{}: {err}",
+                                tr(lang, "Could not download yt-dlp", "Không tải được yt-dlp")
+                            );
+                        }
+                        Err(_) => {}
                     }
                 }
                 Event::DiscoverReady(tracks) => {
@@ -2781,6 +2904,17 @@ impl App {
                 }
             });
 
+            updates_toggled |= ui
+                .checkbox(
+                    &mut self.settings.update_yt_dlp,
+                    tr(lang, "Keep yt-dlp up to date", "Tự cập nhật yt-dlp"),
+                )
+                .changed();
+            ui.label(theme::small(format!(
+                "yt-dlp {}",
+                self.yt_dlp_version.as_deref().unwrap_or("—")
+            )));
+
             ui.separator();
             ui.label(tr(lang, "Download folder", "Thư mục tải về"));
             ui.horizontal(|ui| {
@@ -2833,6 +2967,7 @@ impl App {
         }
         if check_now {
             self.check_updates(true);
+            self.check_tools();
         }
         if updates_toggled {
             self.save_settings();
@@ -2892,6 +3027,9 @@ impl eframe::App for App {
         if self.update_checked_at.elapsed() > Duration::from_secs(24 * 3600) {
             self.check_updates(false);
         }
+        if self.tools_checked_at.elapsed() > Duration::from_secs(24 * 3600) {
+            self.check_tools();
+        }
         self.handle_mpris();
         let audible = self.player.as_ref().is_some_and(|player| {
             player.has_track() && !player.is_finished() && !player.is_paused()
@@ -2915,6 +3053,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(500));
             return;
         }
+        self.remember_window(ctx);
         let bar = |fill, x, y| {
             egui::Frame::new()
                 .fill(fill)
@@ -2924,6 +3063,11 @@ impl eframe::App for App {
             .exact_height(64.0)
             .frame(bar(theme::BG, 16, 8))
             .show(ctx, |ui| self.search_bar(ui));
+        if !self.missing_tools.is_empty() {
+            egui::TopBottomPanel::top("missing-tools")
+                .frame(bar(theme::PANEL, 16, 8))
+                .show(ctx, |ui| self.missing_tools_ui(ui));
+        }
         egui::TopBottomPanel::bottom("transport")
             .frame(bar(theme::PANEL, 16, 4))
             .show(ctx, |ui| self.transport(ui));

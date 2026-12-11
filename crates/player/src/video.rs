@@ -12,7 +12,7 @@
 
 use std::{
     io::Read,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -71,7 +71,7 @@ impl VideoStream {
         let thread = thread::Builder::new()
             .name("video-decode".to_owned())
             .spawn(move || {
-                let spawned = Command::new("ffmpeg")
+                let spawned = oxitune_tools::command("ffmpeg")
                     .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
                     .args(["-ss", &format!("{:.3}", offset.as_secs_f64())])
                     .args(["-re", "-i", &input, "-an"])
@@ -152,6 +152,7 @@ impl Drop for VideoStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn ffmpeg() -> bool {
         Command::new("ffmpeg")

@@ -29,6 +29,7 @@ dirs = "7.0.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sha2 = "0.10"
 ureq = "3"
+oxitune-tools.workspace = true
 
 [[bin]]
 name = "oxitune"

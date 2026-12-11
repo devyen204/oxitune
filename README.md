@@ -18,8 +18,10 @@ The name joins *oxide* (Rust) and *tune*.
 ## Requirements
 
 - Rust 1.88+
-- `yt-dlp` and `ffmpeg` on `PATH` (yt-dlp resolves the stream URL, ffmpeg
-  decodes it to PCM; saved tracks are also converted to mp3)
+- `ffmpeg` (decodes audio and video) and [`deno`](https://deno.com) (yt-dlp
+  needs it for YouTube); Oxitune says what is missing and how to install it
+- `yt-dlp` is downloaded and kept up to date by Oxitune itself (can be switched
+  off, then the one on `PATH` is used)
 - An audio output device
 
 On Debian/Ubuntu the build also needs `libasound2-dev` and the usual
@@ -110,6 +112,7 @@ install -Dm644 packaging/oxitune.svg ~/.local/share/icons/hicolor/scalable/apps/
 ```
 crates/core/      domain types: queue, library, lyrics, history (no I/O)
 crates/ytmusic/   YouTube Music (Innertube, yt-dlp), lyrics, SponsorBlock
+crates/tools/     external programs: detection, yt-dlp updates
 crates/player/    ffmpeg decoding, 10-band EQ, speed, video frames
 crates/app/       egui UI, tray, background worker (binary `oxitune`)
 ```

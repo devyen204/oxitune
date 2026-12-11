@@ -14,5 +14,6 @@ workspace = true
 
 [dependencies]
 oxitune-core.workspace = true
+oxitune-tools.workspace = true
 rodio = "0.20"
 thiserror.workspace = true

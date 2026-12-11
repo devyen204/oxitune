@@ -6,10 +6,7 @@
 //! replace it later behind this same API. Lyrics (lrclib.net) and SponsorBlock
 //! segments are fetched over plain HTTP.
 
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::{Path, PathBuf};
 
 use oxitune_core::{SkipSegment, SkipSegments, Track, cleanup_artist, cleanup_title};
 use serde_json::Value;
@@ -398,7 +395,7 @@ impl YtMusic {
     }
 
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, YtError> {
-        let mut command = Command::new(&self.yt_dlp);
+        let mut command = oxitune_tools::command(&self.yt_dlp);
         command.args(args);
         if let Some(dir) = &self.bin_dir {
             let mut paths = vec![dir.clone()];
