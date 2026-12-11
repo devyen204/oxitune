@@ -399,9 +399,7 @@ impl YtMusic {
         command.args(args);
         if let Some(dir) = &self.bin_dir {
             let mut paths = vec![dir.clone()];
-            paths.extend(std::env::split_paths(
-                &std::env::var_os("PATH").unwrap_or_default(),
-            ));
+            paths.extend(std::env::split_paths(&oxitune_tools::search_path()));
             if let Ok(joined) = std::env::join_paths(paths) {
                 command.env("PATH", joined);
             }

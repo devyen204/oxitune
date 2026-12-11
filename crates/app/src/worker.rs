@@ -234,6 +234,7 @@ impl Worker {
                             }
                             Command::CheckTools { update } => {
                                 let app_dir = app_dir.as_deref();
+                                oxitune_tools::refresh_search_path();
                                 let missing = oxitune_tools::missing(app_dir);
                                 let mut current = ytdlp::newest(&tools_dir, app_dir);
                                 let use_now = |path: PathBuf| {

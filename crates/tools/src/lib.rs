@@ -3,7 +3,12 @@
 //!
 //! Nothing here touches the UI, and every failure leaves the app as it was.
 
-use std::{ffi::OsStr, path::Path, process::Command};
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::RwLock,
+};
 
 use sha2::{Digest, Sha256};
 
@@ -11,10 +16,59 @@ pub mod ytdlp;
 
 const MAX_DOWNLOAD: u64 = 200 * 1024 * 1024;
 
+/// `PATH` as the system has it now, once [`refresh_search_path`] has read it.
+static SEARCH_PATH: RwLock<Option<OsString>> = RwLock::new(None);
+
+/// The `PATH` child processes are given.
+pub fn search_path() -> OsString {
+    SEARCH_PATH
+        .read()
+        .expect("search path poisoned")
+        .clone()
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default()
+}
+
+/// A running program keeps the `PATH` it started with, so on Windows a tool
+/// installed since then would stay invisible until a restart. Read it afresh.
+pub fn refresh_search_path() {
+    if !cfg!(windows) {
+        return;
+    }
+    const SCRIPT: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;         [Environment]::GetEnvironmentVariable('Path','Machine') + ';' +         [Environment]::GetEnvironmentVariable('Path','User')";
+    let Ok(output) = command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .output()
+    else {
+        return;
+    };
+    let fresh = String::from_utf8_lossy(&output.stdout);
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    if output.status.success()
+        && let Some(joined) = merge_paths(fresh.trim(), &current)
+    {
+        *SEARCH_PATH.write().expect("search path poisoned") = Some(joined);
+    }
+}
+
+/// Every directory of both lists once, the system's current ones first.
+fn merge_paths(fresh: &str, current: &OsStr) -> Option<OsString> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for dir in std::env::split_paths(fresh).chain(std::env::split_paths(current)) {
+        if !dir.as_os_str().is_empty() && !seen.contains(&dir) {
+            seen.push(dir);
+        }
+    }
+    std::env::join_paths(seen).ok()
+}
+
 /// A child process that opens no console window of its own on Windows.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
-    #[allow(unused_mut)]
     let mut command = Command::new(program);
+    // Also where the program itself is looked up.
+    if let Some(path) = SEARCH_PATH.read().expect("search path poisoned").as_ref() {
+        command.env("PATH", path);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -176,6 +230,15 @@ mod tests {
         );
         assert_eq!(command(Tool::Deno, "linux", "ID=debian"), None);
         assert_eq!(command(Tool::Ffmpeg, "linux", "ID=nixos"), None);
+    }
+
+    #[test]
+    fn adds_newly_installed_directories_without_repeating_any() {
+        let current = std::env::join_paths(["a", "b"]).unwrap();
+        let fresh = std::env::join_paths(["c", "a"]).unwrap();
+        let merged = merge_paths(fresh.to_str().unwrap(), &current).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(dirs, ["c", "a", "b"].map(PathBuf::from));
     }
 
     #[test]

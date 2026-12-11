@@ -496,8 +496,8 @@ impl App {
             }
             ui.label(theme::small(tr(
                 lang,
-                "Still missing after installing? Quit Oxitune completely and open it again.",
-                "Cài rồi vẫn báo thiếu? Thoát hẳn Oxitune rồi mở lại.",
+                "Run the command in a terminal, then come back here.",
+                "Chạy lệnh trong terminal rồi quay lại đây.",
             )));
         });
     }
@@ -3027,7 +3027,15 @@ impl eframe::App for App {
         if self.update_checked_at.elapsed() > Duration::from_secs(24 * 3600) {
             self.check_updates(false);
         }
-        if self.tools_checked_at.elapsed() > Duration::from_secs(24 * 3600) {
+        // Coming back to the window is likely coming back from installing one.
+        let returned = !self.missing_tools.is_empty()
+            && ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+            });
+        if returned || self.tools_checked_at.elapsed() > Duration::from_secs(24 * 3600) {
             self.check_tools();
         }
         self.handle_mpris();
