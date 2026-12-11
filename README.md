@@ -2,6 +2,8 @@
 
 # Oxitune
 
+**[oxitune.cv](https://oxitune.cv)**
+
 A native YouTube Music desktop player written in Rust. No Electron and no
 embedded browser: the UI is drawn with [`egui`](https://github.com/emilk/egui),
 audio plays through [`rodio`](https://github.com/RustAudio/rodio), and streams

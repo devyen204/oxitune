@@ -13,6 +13,7 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.88"
 repository = "https://github.com/devyen204/oxitune"
+homepage = "https://oxitune.cv"
 publish = false
 
 [workspace.dependencies]
