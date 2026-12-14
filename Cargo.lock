@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxitune-core",
  "oxitune-tools",
@@ -2811,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-tools"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "sha2",
@@ -2821,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-ytmusic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxitune-core",
  "oxitune-tools",
