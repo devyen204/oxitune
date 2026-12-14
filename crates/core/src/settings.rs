@@ -38,10 +38,12 @@ pub struct Settings {
     /// Play the music video (theatre view) when the track has one.
     #[serde(default = "enabled_by_default")]
     pub video_enabled: bool,
+    /// Let FFmpeg select a hardware decoder when one is available.
+    pub video_hwaccel: bool,
     /// Remember what was played, to personalise the home page and radios.
     #[serde(default = "enabled_by_default")]
     pub history_enabled: bool,
-    /// Ask GitHub for a newer release now and then.
+    /// Show optional release notifications. Minimum-version checks always run.
     #[serde(default = "enabled_by_default")]
     pub check_updates: bool,
     /// Where the window was last, so it opens there again.
@@ -99,6 +101,7 @@ impl Default for Settings {
             sponsorblock_enabled: false,
             lyrics_enabled: true,
             video_enabled: true,
+            video_hwaccel: false,
             history_enabled: true,
             check_updates: true,
             update_yt_dlp: true,

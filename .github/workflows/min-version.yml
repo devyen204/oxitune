@@ -1,0 +1,29 @@
+name: Sync minimum supported version
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update the latest stable release policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIN_VERSION: ${{ vars.MIN_VERSION }}
+        run: |
+          set -euo pipefail
+          test -n "${MIN_VERSION//[[:space:]]/}" || { echo "::error::Set production MIN_VERSION first"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          tag=$(jq -er '.tag_name' latest.json)
+          id=$(jq -er '.id | numbers' latest.json)
+          jq -j '.body // ""' latest.json > notes.md
+          python3 .github/scripts/min_version.py "$tag" notes.md
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F body=@notes.md --silent

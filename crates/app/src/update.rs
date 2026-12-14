@@ -29,20 +29,88 @@ pub struct Release {
     sums_url: String,
 }
 
-/// A newer release than the running one, if there is any.
-pub fn check() -> Result<Option<Release>, String> {
+#[derive(Debug, Default)]
+pub struct Check {
+    pub release: Option<Release>,
+    /// Missing on legacy releases. Only an explicit policy can lift a cached block.
+    pub minimum: Option<String>,
+}
+
+pub fn check() -> Result<Check, String> {
     let Some(asset) = ASSET else {
-        return Ok(None);
+        return Ok(Check::default());
     };
-    match download(LATEST) {
-        Ok(body) => {
+    match ureq::get(LATEST)
+        .header("User-Agent", "oxitune-updater")
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .build()
+        .call()
+    {
+        Ok(mut response) => {
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(2_000_000)
+                .read_to_vec()
+                .map_err(|err| err.to_string())?;
             let value: Value = serde_json::from_slice(&body).map_err(|err| err.to_string())?;
-            Ok(parse_release(&value, env!("CARGO_PKG_VERSION"), asset))
+            parse_check(&value, env!("CARGO_PKG_VERSION"), asset)
         }
         // Nothing has been released yet.
-        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(ureq::Error::StatusCode(404)) => Ok(Check::default()),
         Err(err) => Err(err.to_string()),
     }
+}
+
+fn parse_check(value: &Value, current: &str, asset: &str) -> Result<Check, String> {
+    let release = parse_release(value, current, asset);
+    let body = value["body"].as_str().unwrap_or_default();
+    let mut markers = body
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("<!-- oxitune-min-version:"));
+    let Some(marker) = markers.next() else {
+        return Ok(Check {
+            release,
+            minimum: None,
+        });
+    };
+    let minimum = marker
+        .strip_suffix("-->")
+        .ok_or("Invalid minimum version marker")?
+        .trim();
+    let floor = version(minimum).ok_or("Invalid minimum version")?;
+    let latest = value["tag_name"]
+        .as_str()
+        .and_then(version)
+        .ok_or("Invalid release tag")?;
+    if markers.next().is_some() || floor > latest {
+        return Err("Inconsistent minimum version policy".into());
+    }
+    if requires_update(current, minimum) && release.is_none() {
+        return Err("Required update has no installable build or checksum".into());
+    }
+    Ok(Check {
+        release,
+        minimum: Some(minimum.to_owned()),
+    })
+}
+
+pub fn requires_update(current: &str, minimum: &str) -> bool {
+    matches!((version(current), version(minimum)), (Some(running), Some(floor)) if running < floor)
+}
+
+/// Cache only the version floor. Never trust a local file for executable URLs.
+pub fn cached_requirement(path: &Path, current: &str) -> Option<String> {
+    let minimum = std::fs::read_to_string(path).ok()?;
+    requires_update(current, minimum.trim()).then(|| minimum.trim().to_owned())
+}
+
+pub fn save_policy(path: &Path, minimum: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, minimum)
 }
 
 /// Download, verify and replace the running executable; returns its path.
@@ -70,7 +138,13 @@ pub fn remove_leftover() {
 /// "v1.2.3" or "1.2.3".
 fn version(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = text.strip_prefix('v').unwrap_or(text).split('.');
-    let mut next = || parts.next()?.parse().ok();
+    let mut next = || {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+            return None;
+        }
+        part.parse().ok()
+    };
     let version = (next()?, next()?, next()?);
     parts.next().is_none().then_some(version)
 }
@@ -119,6 +193,61 @@ fn replace(exe: &Path, binary: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimum_is_inclusive_and_independent_of_optional_updates() {
+        assert!(requires_update("0.9.99", "v0.10.0"));
+        assert!(!requires_update("0.10.0", "0.10.0"));
+        assert!(!requires_update("0.10.1", "0.10.0"));
+        let mut data = serde_json::json!({
+            "tag_name": "v0.11.0",
+            "body": "Release notes\r\n<!-- oxitune-min-version: 0.10.0 -->\r\n",
+            "assets": [
+                {"name":"app", "browser_download_url":"https://example.invalid/app"},
+                {"name":"SHA256SUMS", "browser_download_url":"https://example.invalid/sums"}
+            ]
+        });
+        let check = parse_check(&data, "0.9.99", "app").unwrap();
+        assert_eq!(check.minimum.as_deref(), Some("0.10.0"));
+        assert_eq!(check.release.unwrap().version, "0.11.0");
+        assert!(parse_check(&data, "0.9.99", "unsupported").is_err());
+        data["assets"].as_array_mut().unwrap().pop();
+        assert!(parse_check(&data, "0.9.99", "app").is_err());
+        assert!(parse_check(&data, "0.10.0", "app").is_ok());
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_policy_cannot_force_an_update() {
+        let mut data = serde_json::json!({"tag_name":"v1.2.0", "body":"old release"});
+        assert!(
+            parse_check(&data, "1.2.0", "app")
+                .unwrap()
+                .minimum
+                .is_none()
+        );
+        for value in [
+            "1.2.1",
+            "1.2",
+            "1.2.0-beta",
+            "01.2.0",
+            "+1.2.0",
+            "1.0.0 -->\n<!-- oxitune-min-version: 1.1.0",
+        ] {
+            data["body"] = Value::String(format!("<!-- oxitune-min-version: {value} -->"));
+            assert!(parse_check(&data, "1.2.0", "app").is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn known_minimum_survives_offline_restart_and_can_be_lowered() {
+        let path = std::env::temp_dir().join(format!("oxitune-minimum-{}", std::process::id()));
+        save_policy(&path, "1.2.0").unwrap();
+        assert_eq!(cached_requirement(&path, "1.1.9").as_deref(), Some("1.2.0"));
+        assert_eq!(cached_requirement(&path, "1.2.0"), None);
+        save_policy(&path, "1.1.9").unwrap();
+        assert_eq!(cached_requirement(&path, "1.1.9"), None);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn offers_only_newer_releases_that_have_the_files() {

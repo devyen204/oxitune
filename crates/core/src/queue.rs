@@ -36,9 +36,9 @@ pub struct Queue {
     tracks: Vec<Track>,
     current: Option<usize>,
     repeat: RepeatMode,
-    /// Track ids in the order they had before shuffling, so turning shuffle
-    /// off can restore it.
-    original_order: Option<Vec<String>>,
+    /// Original position of each entry, moved with it even for duplicate IDs.
+    /// New entries share the last rank and retain their relative order.
+    original_order: Option<Vec<usize>>,
 }
 
 impl Queue {
@@ -76,12 +76,18 @@ impl Queue {
 
     /// Append a track, returning its position.
     pub fn enqueue(&mut self, track: Track) -> usize {
+        if let Some(order) = &mut self.original_order {
+            order.push(usize::MAX);
+        }
         self.tracks.push(track);
         self.tracks.len() - 1
     }
 
     pub fn enqueue_many(&mut self, tracks: impl IntoIterator<Item = Track>) {
         self.tracks.extend(tracks);
+        if let Some(order) = &mut self.original_order {
+            order.resize(self.tracks.len(), usize::MAX);
+        }
     }
 
     /// Replace the whole queue and clear the cursor.
@@ -101,8 +107,9 @@ impl Queue {
         if len.saturating_sub(start) < 2 {
             return;
         }
-        self.original_order
-            .get_or_insert_with(|| self.tracks.iter().map(|track| track.id.clone()).collect());
+        let order = self
+            .original_order
+            .get_or_insert_with(|| (0..len).collect());
         let mut seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64)
@@ -113,6 +120,7 @@ impl Queue {
             seed ^= seed << 17;
             let j = start + (seed as usize) % (i + 1 - start);
             self.tracks.swap(i, j);
+            order.swap(i, j);
         }
     }
 
@@ -123,21 +131,20 @@ impl Queue {
         let Some(order) = self.original_order.take() else {
             return;
         };
-        let current_id = self
-            .current
-            .and_then(|index| self.tracks.get(index))
-            .map(|track| track.id.clone());
-        let mut tracks = std::mem::take(&mut self.tracks);
-        let mut ordered = Vec::with_capacity(tracks.len());
-        for id in &order {
-            if let Some(position) = tracks.iter().position(|track| &track.id == id) {
-                ordered.push(tracks.remove(position));
-            }
+        let mut indices: Vec<_> = (0..order.len()).collect();
+        indices.sort_unstable_by_key(|&i| (order[i], i));
+        // Map current positions to destinations, then apply the permutation in place.
+        let mut destinations = order;
+        for (to, from) in indices.into_iter().enumerate() {
+            destinations[from] = to;
         }
-        ordered.append(&mut tracks);
-        self.tracks = ordered;
-        if let Some(id) = current_id {
-            self.current = self.tracks.iter().position(|track| track.id == id);
+        self.current = self.current.map(|i| destinations[i]);
+        for i in 0..destinations.len() {
+            while destinations[i] != i {
+                let j = destinations[i];
+                self.tracks.swap(i, j);
+                destinations.swap(i, j);
+            }
         }
     }
 
@@ -207,6 +214,9 @@ impl Queue {
             return None;
         }
         let removed = self.tracks.remove(index);
+        if let Some(order) = &mut self.original_order {
+            order.remove(index);
+        }
         self.current = match self.current {
             Some(cur) if index < cur => Some(cur - 1),
             Some(cur) if index == cur => {
@@ -229,6 +239,10 @@ impl Queue {
         }
         let track = self.tracks.remove(from);
         self.tracks.insert(to, track);
+        if let Some(order) = &mut self.original_order {
+            let rank = order.remove(from);
+            order.insert(to, rank);
+        }
         self.current = self.current.map(|cur| {
             if cur == from {
                 return to;
@@ -412,6 +426,32 @@ mod tests {
             queue.current().map(|t| t.id.as_str()),
             Some(current.as_str())
         );
+    }
+
+    #[test]
+    fn unshuffle_keeps_the_selected_occurrence_of_a_repeated_song() {
+        let mut queue = Queue::new();
+        queue.enqueue_many([track("a"), track("a"), track("b"), track("c")]);
+        queue.play_at(1).unwrap();
+        queue.shuffle_upcoming();
+        queue.unshuffle();
+        assert_eq!(queue.current_index(), Some(1));
+        assert_eq!(queue.next_track().unwrap().id, "b");
+    }
+
+    #[test]
+    fn unshuffle_does_not_replace_a_removed_entry_with_a_new_copy() {
+        let mut queue = Queue::new();
+        queue.enqueue_many([track("a"), track("b"), track("c"), track("d")]);
+        queue.play_at(1).unwrap();
+        queue.shuffle_upcoming();
+        queue.remove(0);
+        queue.enqueue_many([track("e"), track("a")]);
+        queue.move_track(4, 1);
+        queue.unshuffle();
+        let ids: Vec<_> = queue.tracks().iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["b", "c", "d", "a", "e"]);
+        assert_eq!(queue.current_index(), Some(0));
     }
 
     #[test]
