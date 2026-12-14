@@ -1,12 +1,12 @@
 //! Video decoding for the theatre view.
 //!
 //! A DASH video-only URL is decoded by an ffmpeg child process into fixed
-//! 640x360 RGB frames. The UI thread turns the newest frame into an egui
-//! texture, so no extra Rust decoder dependency is needed (ffmpeg already
-//! ships with the app).
+//! 640x360 RGB frames. The decode thread prepares the newest frame for the
+//! renderer. A slow renderer skips frames instead of accumulating latency.
 //!
 //! shortcut: audio and video run as two independent ffmpeg processes started
-//! at the same offset with `-re`. Clock drift over a long track is possible
+//! at the same offset. Video is paced by the realtime filter; audio is
+//! paced by the audio device. Clock drift over a long track is possible
 //! (tens of ms); if that becomes visible, drive frame selection from
 //! `Player::position` instead of the decoder's own pacing.
 
@@ -16,7 +16,6 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, sync_channel},
     },
     thread,
     time::Duration,
@@ -26,6 +25,17 @@ use crate::PlayerError;
 
 pub const VIDEO_WIDTH: u32 = 640;
 pub const VIDEO_HEIGHT: u32 = 360;
+const MAX_FPS: u32 = 24;
+
+fn video_filter() -> String {
+    // Drop frames before scaling and transferring RGB over the pipe.
+    // Some inputs have no declared rate. Keep 24 as the fallback for those.
+    format!(
+        "fps='if(gt(source_fps,0),min(source_fps,{MAX_FPS}),{MAX_FPS})',\
+         scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=decrease,\
+         pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2,realtime"
+    )
+}
 
 /// One decoded frame in tightly packed RGB24.
 #[derive(Clone)]
@@ -47,8 +57,8 @@ impl VideoFrame {
 }
 
 /// A running video decoder. Dropping it stops ffmpeg.
-pub struct VideoStream {
-    frames: Receiver<VideoFrame>,
+pub struct VideoStream<T = VideoFrame> {
+    frame: Arc<Mutex<Option<T>>>,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -57,14 +67,43 @@ pub struct VideoStream {
 impl VideoStream {
     /// Start decoding `input` (a direct URL or a local path) from `offset`.
     pub fn open(input: &str, offset: Duration) -> Result<Self, PlayerError> {
+        Self::open_with_notify(input, offset, || {})
+    }
+
+    /// Wake the UI only when a new frame can be consumed.
+    pub fn open_with_notify(
+        input: &str,
+        offset: Duration,
+        notify: impl Fn() + Send + 'static,
+    ) -> Result<Self, PlayerError> {
+        Self::open_mapped(
+            input,
+            offset,
+            false,
+            |rgb| VideoFrame {
+                width: VIDEO_WIDTH,
+                height: VIDEO_HEIGHT,
+                rgb: rgb.to_vec(),
+            },
+            notify,
+        )
+    }
+}
+
+impl<T: Send + 'static> VideoStream<T> {
+    /// Convert RGB24 on the reader thread with no intermediate copy. The
+    /// conversion is outside the mailbox lock so the UI never waits on it.
+    pub fn open_mapped(
+        input: &str,
+        offset: Duration,
+        hardware: bool,
+        mut prepare: impl FnMut(&[u8]) -> T + Send + 'static,
+        notify: impl Fn() + Send + 'static,
+    ) -> Result<Self, PlayerError> {
         let stop = Arc::new(AtomicBool::new(false));
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-        let (tx, rx) = sync_channel::<VideoFrame>(2);
-
-        let scale = format!(
-            "scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=decrease,\
-             pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
-        );
+        let frame = Arc::new(Mutex::new(None));
+        let pending = Arc::clone(&frame);
         let input = input.to_owned();
         let flag = Arc::clone(&stop);
         let slot = Arc::clone(&child_slot);
@@ -73,9 +112,13 @@ impl VideoStream {
             .spawn(move || {
                 let spawned = oxitune_tools::command("ffmpeg")
                     .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+                    .args(["-hwaccel", if hardware { "auto" } else { "none" }])
+                    .args(["-threads", "4", "-filter_threads", "1"])
                     .args(["-ss", &format!("{:.3}", offset.as_secs_f64())])
-                    .args(["-re", "-i", &input, "-an"])
-                    .args(["-vf", &scale, "-pix_fmt", "rgb24"])
+                    // Pace the filtered output, not the source. At 30 -> 24 fps,
+                    // input pacing alternates short and long frame intervals.
+                    .args(["-i", &input, "-an"])
+                    .args(["-vf", &video_filter(), "-pix_fmt", "rgb24", "-threads", "1"])
                     .args(["-f", "rawvideo", "pipe:1"])
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -99,16 +142,10 @@ impl VideoStream {
                     if stdout.read_exact(&mut buffer).is_err() {
                         break;
                     }
-                    let frame = VideoFrame {
-                        width: VIDEO_WIDTH,
-                        height: VIDEO_HEIGHT,
-                        rgb: buffer.clone(),
-                    };
-                    // Never block the decoder when the UI is paused or slow:
-                    // dropping a frame is invisible at 30 fps, back-pressure
-                    // would desynchronise audio.
-                    if tx.try_send(frame).is_err() {
-                        continue;
+                    let ready = prepare(&buffer);
+                    let old = pending.lock().unwrap().replace(ready);
+                    if old.is_none() {
+                        notify();
                     }
                 }
                 if let Some(mut child) = slot.lock().expect("video child slot poisoned").take() {
@@ -119,7 +156,7 @@ impl VideoStream {
             .map_err(|err| PlayerError::Stream(format!("could not start video: {err}")))?;
 
         Ok(Self {
-            frames: rx,
+            frame,
             stop,
             child: child_slot,
             thread: Some(thread),
@@ -127,16 +164,12 @@ impl VideoStream {
     }
 
     /// Newest decoded frame, discarding older ones.
-    pub fn latest(&self) -> Option<VideoFrame> {
-        let mut newest = None;
-        while let Ok(frame) = self.frames.try_recv() {
-            newest = Some(frame);
-        }
-        newest
+    pub fn latest(&self) -> Option<T> {
+        self.frame.lock().unwrap().take()
     }
 }
 
-impl Drop for VideoStream {
+impl<T> Drop for VideoStream<T> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(mut child) = self.child.lock().expect("video child slot poisoned").take() {
@@ -161,6 +194,34 @@ mod tests {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    #[test]
+    fn video_rate_is_capped_without_speeding_up_slow_sources() {
+        if !ffmpeg() {
+            return;
+        }
+        // Each input is one second long. Count emitted frames rather than
+        // relying on wall-clock timing or the speed of the CI runner.
+        for (source, expected) in [(10, 10), (23, 23), (24, 24), (25, 24), (60, 24)] {
+            let input = format!("testsrc=duration=1:size=160x90:rate={source}");
+            let output = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", &input])
+                .args(["-vf", &video_filter(), "-pix_fmt", "rgb24", "-threads", "1"])
+                .args(["-f", "framehash", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let count = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.starts_with("0,"))
+                .count();
+            assert_eq!(count, expected, "input at {source} fps");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     thread,
 };
 
@@ -66,7 +66,7 @@ pub enum Event {
     /// URLs resolved ahead of time for a track that was next in the queue.
     Prefetched {
         track: Track,
-        result: Result<oxitune_ytmusic::StreamUrls, String>,
+        urls: Option<oxitune_ytmusic::StreamUrls>,
     },
     Downloaded {
         track: Track,
@@ -89,7 +89,7 @@ pub enum Event {
     DiscoverReady(Vec<Track>),
     UpdateChecked {
         manual: bool,
-        result: Result<Option<Release>, String>,
+        result: Result<update::Check, String>,
     },
     /// The executable was replaced; restart from this path.
     UpdateInstalled(Result<PathBuf, String>),
@@ -100,6 +100,42 @@ pub enum Event {
         updated: Result<Option<String>, String>,
     },
     HomeReady(Result<Vec<oxitune_ytmusic::HomeShelf>, String>),
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Only the newest waiting request of each kind can still affect playback.
+/// A separate limit per kind keeps prefetch and metadata off the playback path.
+#[derive(Default)]
+struct Latest {
+    running: usize,
+    waiting: Option<Job>,
+}
+
+impl Latest {
+    fn submit(state: &Arc<Mutex<Self>>, limit: usize, mut job: Job) {
+        let mut slots = state.lock().unwrap();
+        if slots.running >= limit {
+            slots.waiting = Some(job);
+            return;
+        }
+        slots.running += 1;
+        drop(slots);
+        let state = Arc::clone(state);
+        thread::spawn(move || {
+            loop {
+                job();
+                let mut slots = state.lock().unwrap();
+                match slots.waiting.take() {
+                    Some(next) => job = next,
+                    None => {
+                        slots.running -= 1;
+                        break;
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// Handle to the yt-dlp worker thread.
@@ -132,9 +168,17 @@ impl Worker {
         thread::Builder::new()
             .name("ytmusic-worker".to_owned())
             .spawn(move || {
-                // One thread per command: a slow yt-dlp lookup (prefetch,
-                // download) must not delay the track the user just clicked.
+                let [prepare, prefetch, lyrics, segments, related] =
+                    std::array::from_fn(|_| Arc::new(Mutex::new(Latest::default())));
                 while let Ok(command) = command_rx.recv() {
+                    let lane = match &command {
+                        Command::Prepare { .. } => Some((&prepare, 2)),
+                        Command::Prefetch { .. } => Some((&prefetch, 1)),
+                        Command::FetchLyrics(_) => Some((&lyrics, 1)),
+                        Command::FetchSkipSegments(_) => Some((&segments, 1)),
+                        Command::FetchRelated(_) => Some((&related, 1)),
+                        _ => None,
+                    };
                     let mut ytmusic =
                         YtMusic::new(yt_dlp.read().expect("yt-dlp path poisoned").clone());
                     if let Some(dir) = &app_dir {
@@ -145,7 +189,7 @@ impl Worker {
                     let yt_dlp = yt_dlp.clone();
                     let cache_dir = cache_dir.clone();
                     let event_tx = event_tx.clone();
-                    thread::spawn(move || {
+                    let job = move || {
                         let event = match command {
                             Command::Search { query, limit } => Event::SearchDone(
                                 ytmusic.search(&query, limit).map_err(|err| err.to_string()),
@@ -179,13 +223,13 @@ impl Worker {
                             }
                             Command::Prefetch { track, video } => {
                                 // Cached files need no URL; Prepare will find them.
-                                if cache_dir.join(format!("{}.mp3", track.id)).is_file() {
-                                    return;
-                                }
-                                let result = ytmusic
-                                    .stream_urls(&track, video)
-                                    .map_err(|err| err.to_string());
-                                Event::Prefetched { track, result }
+                                let urls = if cache_dir.join(format!("{}.mp3", track.id)).is_file()
+                                {
+                                    None
+                                } else {
+                                    ytmusic.stream_urls(&track, video).ok()
+                                };
+                                Event::Prefetched { track, urls }
                             }
                             Command::DownloadTo { track, dir } => {
                                 let result = ytmusic
@@ -267,7 +311,13 @@ impl Worker {
                             }
                         };
                         let _ = event_tx.send(event);
-                    });
+                    };
+                    if let Some((state, limit)) = lane {
+                        Latest::submit(state, limit, Box::new(job));
+                    } else {
+                        // Downloads, imports and updates must never be superseded.
+                        thread::spawn(job);
+                    }
                 }
             })
             .expect("failed to spawn ytmusic worker thread");
@@ -293,4 +343,32 @@ pub fn default_download_dir() -> PathBuf {
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Oxitune")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn busy_lane_keeps_the_last_selection_and_other_lanes_progress() {
+        let playback = Arc::new(Mutex::new(Latest::default()));
+        let metadata = Arc::new(Mutex::new(Latest::default()));
+        let (tx, results) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        Latest::submit(&playback, 1, Box::new(move || gate.recv().unwrap()));
+        for title in ["skipped", "selected"] {
+            let tx = tx.clone();
+            Latest::submit(&playback, 1, Box::new(move || tx.send(title).unwrap()));
+        }
+        Latest::submit(&metadata, 1, Box::new(move || tx.send("lyrics").unwrap()));
+        assert_eq!(results.recv_timeout(timeout).unwrap(), "lyrics");
+        release.send(()).unwrap();
+        assert_eq!(results.recv_timeout(timeout).unwrap(), "selected");
+        assert_eq!(
+            results.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 }

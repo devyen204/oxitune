@@ -1,7 +1,10 @@
 use std::{
     net::TcpListener,
     path::PathBuf,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant},
 };
 
@@ -33,6 +36,25 @@ fn config_dir() -> PathBuf {
 }
 
 const SIDEBAR_WIDTH: f32 = 240.0;
+
+/// Retain the allocation between uploads. If egui still owns the previous
+/// image, give it time to finish instead of mutating or copying that image.
+fn video_converter() -> impl FnMut(&[u8]) -> Arc<egui::ColorImage> {
+    let size = [VIDEO_WIDTH as usize, VIDEO_HEIGHT as usize];
+    let mut image = Arc::new(egui::ColorImage::default());
+    move |rgb| {
+        if let Some(reusable) = Arc::get_mut(&mut image)
+            && reusable.size == size
+        {
+            for (pixel, &[r, g, b]) in reusable.pixels.iter_mut().zip(rgb.as_chunks::<3>().0) {
+                *pixel = egui::Color32::from_rgb(r, g, b);
+            }
+        } else {
+            image = Arc::new(egui::ColorImage::from_rgb(size, rgb));
+        }
+        Arc::clone(&image)
+    }
+}
 
 /// Ready-made equalizer curves, applied to [`EQ_BANDS`] bands (31 Hz..16 kHz).
 const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
@@ -104,6 +126,7 @@ enum View {
 }
 
 pub struct App {
+    repaint: egui::Context,
     worker: Worker,
     mpris: Mpris,
     player: Option<Player>,
@@ -132,6 +155,9 @@ pub struct App {
     quitting: bool,
     /// A newer release, offered in the top bar.
     update: Option<Release>,
+    required_version: Option<String>,
+    checking_update: bool,
+    update_error: Option<String>,
     updating: bool,
     /// Programs the user still has to install.
     missing_tools: Vec<Tool>,
@@ -190,7 +216,7 @@ pub struct App {
     config_path: PathBuf,
     library_path: PathBuf,
     /// Running video decoder for the current track, when it has a video.
-    video: Option<VideoStream>,
+    video: Option<VideoStream<Arc<egui::ColorImage>>>,
     video_url: Option<String>,
     video_texture: Option<egui::TextureHandle>,
 }
@@ -257,6 +283,7 @@ impl App {
         worker.send(Command::FetchHome);
 
         let mut app = Self {
+            repaint: cc.egui_ctx.clone(),
             worker,
             mpris: Mpris::new(),
             player,
@@ -281,6 +308,12 @@ impl App {
             left_foreground: false,
             quitting: false,
             update: None,
+            required_version: update::cached_requirement(
+                &config_dir().join("min-version"),
+                env!("CARGO_PKG_VERSION"),
+            ),
+            checking_update: false,
+            update_error: None,
             updating: false,
             missing_tools: Vec::new(),
             yt_dlp_version: None,
@@ -415,10 +448,82 @@ impl App {
     }
 
     fn check_updates(&mut self, manual: bool) {
-        if manual || self.settings.check_updates {
+        if !self.updating && !self.checking_update {
+            self.checking_update = true;
+            self.update_error = None;
             self.update_checked_at = Instant::now();
             self.worker.send(Command::CheckUpdate { manual });
         }
+    }
+
+    fn required_update_ui(&mut self, ctx: &egui::Context) {
+        let lang = self.settings.language;
+        let minimum = self.required_version.clone().unwrap_or_default();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(48.0);
+                ui.heading(tr(lang, "Update required", "Cần cập nhật Oxitune"));
+                ui.add_space(12.0);
+                ui.label(format!(
+                    "Oxitune {} · {} {minimum}",
+                    env!("CARGO_PKG_VERSION"),
+                    tr(lang, "Minimum version", "Phiên bản tối thiểu")
+                ));
+                ui.label(tr(
+                    lang,
+                    "Update to continue listening.",
+                    "Cập nhật để tiếp tục nghe nhạc.",
+                ));
+                ui.add_space(16.0);
+                if self.updating || self.checking_update {
+                    ui.spinner();
+                    ui.label(if self.updating {
+                        tr(lang, "Installing update…", "Đang cài bản cập nhật…")
+                    } else {
+                        tr(lang, "Checking for updates…", "Đang kiểm tra bản mới…")
+                    });
+                } else {
+                    if let Some(release) = &self.update {
+                        let label = format!(
+                            "{} {}",
+                            tr(lang, "Update to", "Cập nhật lên"),
+                            release.version
+                        );
+                        if ui.button(label).clicked() {
+                            self.install_update();
+                        }
+                    }
+                    if ui.button(tr(lang, "Check again", "Kiểm tra lại")).clicked() {
+                        self.check_updates(true);
+                    }
+                    ui.hyperlink_to(
+                        tr(lang, "Download manually", "Tải bản cài đặt thủ công"),
+                        "https://github.com/devyen204/oxitune/releases/latest",
+                    );
+                }
+                if let Some(error) = &self.update_error {
+                    ui.colored_label(theme::DANGER, error);
+                }
+                ui.add_space(16.0);
+                if !self.updating && ui.button(tr(lang, "Quit", "Thoát")).clicked() {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+        if self.updating && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        while let Ok(signal) = self.signals.try_recv() {
+            match signal {
+                Signal::Show => self.show_window(ctx),
+                Signal::Quit if !self.updating => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+                }
+                _ => {}
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
     }
 
     /// Note where the window is, while it is on screen as a normal window.
@@ -501,7 +606,11 @@ impl App {
     }
 
     fn install_update(&mut self) {
-        if let Some(release) = self.update.clone() {
+        if !self.updating
+            && !self.checking_update
+            && let Some(release) = self.update.clone()
+        {
+            self.update_error = None;
             self.updating = true;
             self.status = format!(
                 "{} {}…",
@@ -533,8 +642,6 @@ impl App {
     }
 
     fn save_settings(&mut self) {
-        self.settings.queue = self.queue.tracks().to_vec();
-        self.settings.queue_index = self.queue.current_index();
         self.settings_dirty = true;
         self.flush_settings(false);
     }
@@ -547,14 +654,17 @@ impl App {
         if !force && self.settings_saved_at.elapsed() < Duration::from_millis(500) {
             return;
         }
+        self.queue.tracks().clone_into(&mut self.settings.queue);
+        self.settings.queue_index = self.queue.current_index();
+        self.settings_saved_at = Instant::now();
         if let Some(parent) = self.config_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
-            let _ = std::fs::write(&self.config_path, json);
+        if let Ok(json) = serde_json::to_string_pretty(&self.settings)
+            && std::fs::write(&self.config_path, json).is_ok()
+        {
+            self.settings_dirty = false;
         }
-        self.settings_dirty = false;
-        self.settings_saved_at = Instant::now();
     }
 
     fn save_library(&self) {
@@ -648,6 +758,9 @@ impl App {
         let Some(next) = self.upcoming() else {
             return;
         };
+        if next.id.starts_with("local:") {
+            return;
+        }
         if self
             .now_playing
             .as_ref()
@@ -676,6 +789,10 @@ impl App {
         let Some(track) = self.queue.current().cloned() else {
             return;
         };
+        self.stop_video();
+        self.video_url = None;
+        self.pending_seek = None;
+        self.seek_seconds = 0.0;
         // Local files (dropped onto the window) bypass yt-dlp entirely.
         if let Some(path) = track.id.strip_prefix("local:") {
             let path = PathBuf::from(path);
@@ -689,11 +806,8 @@ impl App {
             track.title
         );
         self.pending = Some(track.clone());
-        self.pending_seek = None;
         self.now_playing = Some(track.clone());
         self.finished_handled = true;
-        self.stop_video();
-        self.video_url = None;
 
         // URLs resolved ahead of time while the previous track was playing.
         if let Some((id, urls, at)) = self.prefetched.take()
@@ -928,7 +1042,17 @@ impl App {
         let Some(url) = self.video_url.clone() else {
             return;
         };
-        match VideoStream::open(&url, offset) {
+        let ctx = self.repaint.clone();
+        match VideoStream::open_mapped(
+            &url,
+            offset,
+            self.settings.video_hwaccel,
+            video_converter(),
+            move || {
+                // egui schedules two passes for a zero delay. One is enough for a decoded frame.
+                ctx.request_repaint_after(Duration::from_millis(1));
+            },
+        ) {
             Ok(stream) => self.video = Some(stream),
             Err(err) => {
                 // Keep audio running; a missing video stream is not fatal.
@@ -1113,10 +1237,13 @@ impl App {
                         }
                     }
                 }
-                Event::Prefetched { track, result } => {
+                Event::Prefetched { track, urls } => {
+                    if self.prefetching.as_ref() != Some(&track.id) {
+                        continue;
+                    }
                     self.prefetching = None;
                     // Keep it only if that track is still next in the queue.
-                    if let Ok(urls) = result
+                    if let Some(urls) = urls
                         && self.upcoming().is_some_and(|next| next.id == track.id)
                     {
                         self.prefetched = Some((track.id, urls, Instant::now()));
@@ -1221,25 +1348,57 @@ impl App {
                     }
                 }
                 Event::UpdateChecked { manual, result } => {
+                    self.checking_update = false;
                     let lang = self.settings.language;
                     match result {
-                        Ok(Some(release)) => self.update = Some(release),
-                        Ok(None) if manual => {
-                            self.status = tr(
-                                lang,
-                                "You have the latest version",
-                                "Bạn đang dùng bản mới nhất",
-                            )
-                            .to_owned();
+                        Ok(check) => {
+                            if let Some(minimum) = check.minimum {
+                                let required =
+                                    update::requires_update(env!("CARGO_PKG_VERSION"), &minimum);
+                                if (required || self.required_version.is_some())
+                                    && let Err(err) = update::save_policy(
+                                        &config_dir().join("min-version"),
+                                        &minimum,
+                                    )
+                                {
+                                    self.update_error = Some(err.to_string());
+                                }
+                                if required && self.required_version.is_none() {
+                                    self.stop();
+                                    self.wait_for_related = false;
+                                    self.play_after_import = false;
+                                    self.update_mpris();
+                                    if self.background {
+                                        self.show_window(ctx);
+                                    }
+                                }
+                                self.required_version = required.then_some(minimum);
+                            }
+                            self.update = check.release.filter(|release| {
+                                self.required_version
+                                    .as_ref()
+                                    .map_or(manual || self.settings.check_updates, |min| {
+                                        !update::requires_update(&release.version, min)
+                                    })
+                            });
+                            if manual && self.update.is_none() && self.required_version.is_none() {
+                                self.status = tr(
+                                    lang,
+                                    "You have the latest version",
+                                    "Bạn đang dùng bản mới nhất",
+                                )
+                                .to_owned();
+                            }
                         }
-                        Err(err) if manual => {
+                        Err(err) if manual || self.required_version.is_some() => {
                             self.status = format!(
                                 "{}: {err}",
                                 tr(lang, "Update check failed", "Không kiểm tra được bản mới")
                             );
+                            self.update_error = Some(self.status.clone());
                         }
                         // Being offline at startup is not worth a message.
-                        Ok(None) | Err(_) => {}
+                        Err(_) => {}
                     }
                 }
                 Event::UpdateInstalled(result) => {
@@ -1254,6 +1413,7 @@ impl App {
                                 "{}: {err}",
                                 tr(self.settings.language, "Update failed", "Cập nhật thất bại")
                             );
+                            self.update_error = Some(self.status.clone());
                         }
                     }
                 }
@@ -2563,13 +2723,14 @@ impl App {
 
         // Controls on the left, track in the middle, modes and volume right.
         const LEFT_WIDTH: f32 = 230.0;
-        const RIGHT_WIDTH: f32 = 330.0;
         let (row, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 52.0), egui::Sense::hover());
+        // Reserve space for artwork, a truncated title and the download button.
+        let compact = row.width() < 760.0;
         let mut left = row;
         left.set_width(LEFT_WIDTH);
         let mut right = row;
-        right.min.x = row.max.x - RIGHT_WIDTH;
+        right.min.x = row.max.x - if compact { 276.0 } else { 330.0 };
         let mut middle = row;
         middle.min.x = left.max.x + 8.0;
         middle.max.x = (right.min.x - 8.0).max(middle.min.x);
@@ -2727,7 +2888,7 @@ impl App {
                         }
                     });
                 let mut volume = self.settings.volume;
-                ui.spacing_mut().slider_width = 90.0;
+                ui.spacing_mut().slider_width = if compact { 56.0 } else { 90.0 };
                 if ui
                     .add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false))
                     .changed()
@@ -2779,6 +2940,7 @@ impl App {
         let mut eq_apply = false;
         let mut speed_changed = false;
         let mut speed_apply = false;
+        let mut decoder_changed = false;
         let mut lyrics_toggled_on = false;
         let mut sponsorblock_toggled_on = false;
         let mut language_changed = false;
@@ -2793,6 +2955,7 @@ impl App {
         ))
         .open(&mut open)
         .resizable(true)
+        .vscroll(true)
         .default_width(380.0)
         .show(ctx, |ui| {
             let mut language = self.settings.language;
@@ -2880,6 +3043,16 @@ impl App {
             }
 
             ui.separator();
+            decoder_changed = ui
+                .checkbox(
+                    &mut self.settings.video_hwaccel,
+                    tr(
+                        lang,
+                        "Hardware video decoding (auto)",
+                        "Giải mã video bằng phần cứng (tự động)",
+                    ),
+                )
+                .changed();
             if ui
                 .checkbox(
                     &mut self.settings.lyrics_enabled,
@@ -2934,7 +3107,11 @@ impl App {
             updates_toggled = ui
                 .checkbox(
                     &mut self.settings.check_updates,
-                    tr(lang, "Check for updates", "Tự kiểm tra bản mới"),
+                    tr(
+                        lang,
+                        "Show optional updates",
+                        "Thông báo bản cập nhật tùy chọn",
+                    ),
                 )
                 .changed();
             ui.horizontal(|ui| {
@@ -2974,6 +3151,17 @@ impl App {
         });
 
         self.show_settings = open;
+        if decoder_changed {
+            self.save_settings();
+            if self.video.is_some() {
+                let position = self
+                    .player
+                    .as_ref()
+                    .and_then(Player::position)
+                    .unwrap_or_default();
+                self.start_video(position);
+            }
+        }
         if eq_changed {
             self.save_settings();
         }
@@ -3029,6 +3217,10 @@ impl App {
     }
 
     fn sync_position(&mut self) {
+        if self.pending.is_some() {
+            self.seek_seconds = self.pending_seek.unwrap_or_default().as_secs_f32();
+            return;
+        }
         if let Some(player) = &self.player
             && let Some(position) = player.position()
         {
@@ -3041,13 +3233,9 @@ impl App {
         let Some(stream) = &self.video else {
             return;
         };
-        let Some(frame) = stream.latest() else {
+        let Some(image) = stream.latest() else {
             return;
         };
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [frame.width as usize, frame.height as usize],
-            &frame.to_rgba(),
-        );
         match &mut self.video_texture {
             Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
             None => {
@@ -3055,18 +3243,21 @@ impl App {
                     Some(ctx.load_texture("video", image, egui::TextureOptions::LINEAR));
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events(ctx);
-        self.handle_desktop(ctx);
         // The app can sit in the tray for days.
         if self.update_checked_at.elapsed() > Duration::from_secs(24 * 3600) {
             self.check_updates(false);
         }
+        if self.required_version.is_some() {
+            self.required_update_ui(ctx);
+            return;
+        }
+        self.handle_desktop(ctx);
         // Coming back to the window is likely coming back from installing one.
         let returned = !self.missing_tools.is_empty()
             && ctx.input(|input| {
@@ -3123,14 +3314,15 @@ impl eframe::App for App {
             .exact_width(SIDEBAR_WIDTH)
             .frame(bar(theme::BG, 8, 8))
             .show(ctx, |ui| self.sidebar(ui));
+        let compact = self.view == View::NowPlaying && ctx.available_rect().width() < 640.0;
         if self.view == View::NowPlaying {
             egui::SidePanel::right("player-side")
-                .exact_width(320.0)
+                .exact_width(if compact { 240.0 } else { 320.0 })
                 .frame(bar(theme::BG, 12, 12))
                 .show(ctx, |ui| self.player_side_ui(ui));
         }
         egui::CentralPanel::default()
-            .frame(bar(theme::BG, 32, 12))
+            .frame(bar(theme::BG, if compact { 8 } else { 32 }, 12))
             .show(ctx, |ui| match self.view {
                 View::Home => self.home_ui(ui),
                 View::Search => self.results_panel(ui),
@@ -3157,6 +3349,19 @@ impl Drop for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_colors_survive_later_frames_while_still_on_screen() {
+        let mut convert = video_converter();
+        let mut rgb = vec![0; VIDEO_WIDTH as usize * VIDEO_HEIGHT as usize * 3];
+        rgb[..3].copy_from_slice(&[255, 0, 0]);
+        let first = convert(&rgb);
+        rgb[..3].copy_from_slice(&[0, 255, 0]);
+        assert_eq!(convert(&rgb).pixels[0], egui::Color32::GREEN);
+        rgb[..3].copy_from_slice(&[0, 0, 255]);
+        assert_eq!(convert(&rgb).pixels[0], egui::Color32::BLUE);
+        assert_eq!(first.pixels[0], egui::Color32::RED);
+    }
 
     #[test]
     fn upcoming_falls_back_to_the_radio() {

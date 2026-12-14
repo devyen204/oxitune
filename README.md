@@ -57,7 +57,10 @@ fresh profile, no extensions, signed out. Not measured over hours; yours will di
 - Streaming playback: yt-dlp resolves the direct audio URL and ffmpeg decodes
   it into the player, so the first note starts without a full download; the
   next track's URL is prefetched while the current one plays
-- Optional music video in the Player view (theatre) when the track has one
+- Optional music video in the Player view at up to 24 fps. Software decoding
+  is the default. Enable **Hardware video decoding (auto)** in Settings to
+  let FFmpeg select a supported accelerator. Turn it off if the video stays
+  blank or the GPU uses more power on your system.
 - Radio playback: opening any track starts a fresh YouTube Music radio around
   it; when it ends the next suggestion plays automatically, with no queue to
   manage; long radios keep loading more suggestions
@@ -120,6 +123,14 @@ X11/Wayland development headers (`libxkbcommon-dev`, `libx11-dev`,
 cargo run -p oxitune-app --release
 ```
 
+### Install (Windows)
+
+Download `oxitune-vX.Y.Z-windows-x64-setup.exe` from the
+[releases](https://github.com/devyen204/oxitune/releases). It installs for the
+current user without admin rights; uninstall from Settings > Apps. To build it
+yourself, install [Inno Setup](https://jrsoftware.org/isinfo.php) and run
+`iscc /DVersion=0.1.0 packaging\oxitune.iss` after a release build.
+
 ### Install (Linux)
 
 ```bash
@@ -135,9 +146,44 @@ install -Dm644 packaging/oxitune.svg ~/.local/share/icons/hicolor/scalable/apps/
   plain JSON files in your config directory; history can be switched off or
   cleared in Settings.
 - Network requests go to YouTube (home, search, radios, streams, covers),
-  lrclib.net (lyrics), SponsorBlock, and GitHub to check for a new release (can be
-  switched off).
+  lrclib.net (lyrics), SponsorBlock, and GitHub. Supported builds check the
+  minimum version at startup and every 24 hours. Settings controls optional
+  release notifications only.
 - A loopback port (127.0.0.1:47632) keeps a single instance running.
+
+## Publishing a release
+
+1. Update the workspace version in `Cargo.toml` and run `cargo update --workspace`
+   to refresh the five local packages in `Cargo.lock`.
+2. In `CHANGELOG.md`, rename `## Unreleased` to the exact version (for example
+   `## 0.1.1`). Include user-visible changes, migration steps and known limits.
+   The workflow also accepts a new `Unreleased` section if its contents
+   changed since the previous stable tag.
+3. Commit the source, release scripts, installer and lockfile. After CI passes,
+   push a matching stable tag such as `v0.1.1`. This publishes the release.
+
+The workflow builds notes from the tag's changelog, all commits since the last
+reachable stable tag, and the actual download files. It checks that both OS
+builds, both archives and the installer are present, generates `SHA256SUMS`,
+and shows the rendered notes in the GitHub Actions job summary.
+
+## Minimum supported version
+
+Set the GitHub Actions variable `MIN_VERSION` in the `production` environment
+to a stable version such as `0.1.0`. Tag builds publish this floor alongside
+the release notes. An unset variable defaults to `0.1.0` on tag builds.
+To change the floor without rebuilding, set the variable and run **Sync
+minimum supported version** on the default branch. The sync requires an
+explicit value and rejects a floor above the latest stable release.
+Changing the variable alone does not change a published release.
+
+Windows and Linux x64 clients below the floor stop playback and offer an
+update, manual download, retry or exit. Equal versions remain usable.
+The app requires a matching executable and SHA256SUMS before accepting a
+new block. It remembers an active minimum across offline restarts. A first
+offline launch with no known minimum remains usable. To roll back a block,
+lower the variable and sync again, then use **Check again** in the app.
+Clients released before this feature need a normal upgrade first.
 
 ## Layout
 

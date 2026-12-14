@@ -10,7 +10,7 @@ function setLanguage(lang) {
 }
 let saved = null;
 try { saved = localStorage.getItem("lang"); } catch { /* storage blocked */ }
-setLanguage(saved ?? (navigator.language.startsWith("vi") ? "vi" : "en"));
+setLanguage(saved === "vi" || saved === "en" ? saved : (navigator.language.startsWith("vi") ? "vi" : "en"));
 toggle.hidden = false;
 toggle.addEventListener("click", () => {
   setLanguage(root.lang === "vi" ? "en" : "vi");
@@ -22,7 +22,16 @@ if (navigator.clipboard) {
   for (const button of document.querySelectorAll("[data-copy]")) {
     button.hidden = false;
     button.addEventListener("click", async () => {
-      await navigator.clipboard.writeText(button.dataset.copy);
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy);
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(button.parentElement.querySelector("code"));
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return;
+      }
       button.classList.add("copied");
       setTimeout(() => button.classList.remove("copied"), 1500);
     });
@@ -87,7 +96,14 @@ function hat(at) {
 
 function schedule() {
   const sixteenth = 60 / 96 / 4;
-  while (next < audio.currentTime + 0.12) {
+  const time = audio.currentTime;
+  // Skip missed beats after timer throttling instead of playing them all at once.
+  if (next < time) {
+    const missed = Math.ceil((time - next) / sixteenth);
+    next += missed * sixteenth;
+    step += missed;
+  }
+  while (next < time + 0.12) {
     const beat = step % 16;
     const root = BASS[Math.floor(step / 16) % BASS.length];
     if (beat % 4 === 0) voice("sine", 150, 45, next, 0.28, 0.9);
@@ -99,25 +115,41 @@ function schedule() {
   }
 }
 
+const spectrum = new Uint8Array(64);
+const bins = bars.map((_, i) => Math.floor((i / bars.length) ** 1.4 * spectrum.length * 0.7));
+let frame, visible = true;
+
 function draw() {
-  if (!playing) return;
-  const data = new Uint8Array(analyser.frequencyBinCount);
-  analyser.getByteFrequencyData(data);
-  show(bars.map((_, i) => 0.08 + (data[Math.floor((i / bars.length) ** 1.4 * data.length * 0.7)] / 255) * 0.92));
-  requestAnimationFrame(draw);
+  analyser.getByteFrequencyData(spectrum);
+  for (let i = 0; i < bars.length; i++) {
+    bars[i].style.transform = "scaleY(" + (0.08 + spectrum[bins[i]] * 0.92 / 255) + ")";
+  }
+  frame = requestAnimationFrame(draw);
+}
+
+function updateDrawing() {
+  cancelAnimationFrame(frame);
+  if (playing && visible && !still) frame = requestAnimationFrame(draw);
+}
+
+if (!still && window.IntersectionObserver) {
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    updateDrawing();
+  }).observe(eq);
 }
 
 const now = document.querySelector("[data-now]");
-const idle = now.innerHTML;
+const demo = document.querySelector("[data-demo]");
 
 async function setPlaying(on) {
-  if (!window.AudioContext) return;
+  if (!window.AudioContext || on === playing) return;
   if (!audio) {
     audio = new AudioContext();
     master = audio.createGain();
     analyser = audio.createAnalyser();
     master.gain.value = 0.22;
-    analyser.fftSize = 128;
+    analyser.fftSize = spectrum.length * 2;
     analyser.smoothingTimeConstant = 0.7;
     master.connect(analyser).connect(audio.destination);
     noise = audio.createBuffer(1, audio.sampleRate / 10, audio.sampleRate);
@@ -125,20 +157,31 @@ async function setPlaying(on) {
   }
   playing = on;
   document.body.classList.toggle("playing", on);
+  play.setAttribute("aria-pressed", String(on));
+  now.hidden = on;
+  demo.hidden = !on;
   clearInterval(timer);
-  if (on) {
-    await audio.resume();
-    next = audio.currentTime + 0.05;
-    timer = setInterval(schedule, 25);
-    now.textContent = root.lang === "vi" ? "Đang phát nhịp thử do trang tự tạo" : "Playing a beat made by this page";
-    if (!still) draw();
-  } else {
+  updateDrawing();
+  if (!on) {
+    for (const bar of bars) bar.style.removeProperty("transform");
     await audio.suspend();
-    now.innerHTML = idle;
-    show(rest);
+    return;
   }
+  // A second tap can stop or restart playback before resume resolves.
+  const session = ++generation;
+  try {
+    await audio.resume();
+  } catch {
+    if (session === generation) setPlaying(false);
+    return;
+  }
+  if (!playing || session !== generation) return;
+  next = audio.currentTime + 0.05;
+  schedule();
+  timer = setInterval(schedule, 50);
 }
 
+let generation = 0;
 const play = document.querySelector("[data-play]");
 const close = document.querySelector("[data-close]");
 if (window.AudioContext) {

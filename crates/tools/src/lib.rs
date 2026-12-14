@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::RwLock,
+    time::Duration,
 };
 
 use sha2::{Digest, Sha256};
@@ -161,8 +162,15 @@ fn install_command(tool: Tool, os: &str, os_release: &str) -> Option<&'static st
 
 /// GET `url`, following redirects.
 pub fn download(url: &str) -> Result<Vec<u8>, ureq::Error> {
+    // A mandatory update disables closing the window until this returns.
+    // Allow slow transfers to progress, but fail promptly on a stalled read.
     ureq::get(url)
         .header("User-Agent", "oxitune-updater")
+        .config()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .timeout_global(Some(Duration::from_secs(300)))
+        .build()
         .call()?
         .body_mut()
         .with_config()
